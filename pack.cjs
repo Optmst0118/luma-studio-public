@@ -1,0 +1,7 @@
+const fs=require('fs')
+let a=fs.readFileSync('src/template.html','utf8'),js=['display','tools','ai','lab','paper','frame','folders','workflow'].map(n=>fs.readFileSync('src/'+n+'.js','utf8')).join('\n')+'\n'+fs.readFileSync('src/mask.js','utf8')+'\n'+fs.readFileSync('src/app.js','utf8')
+js=js.replace('PAPER_CATALOG',fs.readFileSync('papers.json','utf8'))
+a=a.replace('</style>',fs.readFileSync('src/pro.css','utf8')+'</style>')
+let names=[...a.matchAll(/data-icon=([\w-]+)/g)].map(m=>m[1]).concat(['hard-drive','folder-closed','camera','memory-stick','folder-tree','folder-input','image','check','spline','blend','layers','eye','sliders-horizontal','palette','sparkles','crop','history','star','sun','trash-2','eye-off','pipette','rotate-ccw','rotate-cw','flip-horizontal','undo-2'])
+let icons=Object.fromEntries(names.map(n=>[n,fs.readFileSync('node_modules/lucide-static/icons/'+n+'.svg','utf8').split('<svg').map((s,i)=>i?'<svg'+s:'').join('')]))
+fs.writeFileSync('src/index.html',a.replace('ICON_DATA',()=>JSON.stringify(icons))+'\n'+js+'</script></html>')

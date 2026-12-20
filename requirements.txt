@@ -1,0 +1,12 @@
+# Studio3 的 Windows Python 3.12 直接依赖。可选 AI 的 CUDA 轮子单独挑选。
+numpy==1.26.4
+opencv-python==4.10.0.84
+Pillow==13.0.0
+pillow-heif==1.9.0
+pillow-avif-plugin==1.6.0
+tifffile==2024.8.30
+imagecodecs==2024.9.22
+rawpy==0.25.1
+pyvips==3.2.0
+pyvips-binary==8.18.8
+piexif==1.1.3
