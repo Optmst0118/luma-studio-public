@@ -114,10 +114,12 @@ def request(service,model,key,prompt,source,mask,cancel,session):
   return np.array(rgb)
 def source_frame(q,paths,full,cached_scene,scene_mix):
  k=q['id'];d=q['d'];limit=min(2048,max(512,int(q.get('limit',1536))))
- src=small(geometry(full(k),d),limit)
+ import rawdev
+ src=small(geometry(full(k),d,False),limit)
+ src,d,aux=rawdev.prepare(src,k,d,hdr.maps(paths[k],k))
  scene=cached_scene(k,d)
  if scene is not None:src=scene_mix(src,scene,d)
- rgb=process(src,d);aux=hdr.maps(paths[k],k)
+ rgb=process(src,d)
  alpha=None
  if q['mode']=='mask':
   masks=d.get('masks',[]);i=int(q['mask'])

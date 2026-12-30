@@ -12,6 +12,21 @@ def dimensions(cfg):
  if 'window' in STOCK[i]:border=0
  if not 0<=border<=min(30,min(mm)/2-5):raise ValueError('白边应为 0 到 30 mm')
  return (*[round(x*dpi/25.4) for x in mm],round(border*dpi/25.4),dpi)
+def continuous_tone(crop,tw,th,instant=False):
+ # DPI metadata alone never changes a pixel. Only filter the image when
+ # resampling, before borders and caption. Use 16-bit intermediate values.
+ h,w=crop.shape[:2]
+ ratio=max(tw/w,th/h)
+ if (w,h)==(tw,th) and not instant:return crop
+ if ratio<=4:image=cv2.resize(crop,(tw,th),interpolation=cv2.INTER_AREA if ratio<=1 else cv2.INTER_CUBIC)
+ # Gentle diffusion as enlargement exposes the source grid. At high zoom
+ # soften on the smaller intermediate first to keep the kernel bounded.
+ if ratio>4:
+  source=cv2.GaussianBlur(crop,(0,0),.64)
+  image=cv2.resize(source,(tw,th),interpolation=cv2.INTER_CUBIC)
+ sigma=max(.49 if instant else 0,.46 if ratio<.9 else 0,min(2.1,max(0,ratio-1)*.52))
+ return cv2.GaussianBlur(image,(0,0),sigma) if sigma>=.32 else image
+
 def save_page(a,path,cfg,profile,tags):
  W,H,m,dpi=dimensions(cfg)
  h,w=a.shape[:2];iw,ih=W-2*m,H-2*m
@@ -31,7 +46,7 @@ def save_page(a,path,cfg,profile,tags):
  # Crop before resampling. A large zoom never allocates a six-times sheet.
  x0=round(x);y0=round(y)
  crop=a[y0:y0+max(1,round(ch)),x0:x0+max(1,round(cw))]
- scaled=cv2.resize(crop,(tw,th),interpolation=cv2.INTER_AREA if crop.shape[1]>tw else cv2.INTER_CUBIC)
+ scaled=continuous_tone(crop,tw,th,bool(window))
  image=Image.fromarray(cv2.convertScaleAbs(scaled,alpha=1/257))
  del scaled
  im=Image.new('RGB',(W,H),'white')

@@ -56,9 +56,9 @@ function rememberProof(f,image,limit,key=signatureFor(f)){
  let area=0
  for(const [id,p] of [...developedFrames].reverse()){
   area+=p.image.width*p.image.height
-  if(area>56000000||developedFrames.size>16&&area>45000000)developedFrames.delete(id)
+  if(area>56000000||developedFrames.size>20&&area>45000000)developedFrames.delete(id)
  }
- while(developedFrames.size>16)developedFrames.delete(developedFrames.keys().next().value)
+ while(developedFrames.size>20)developedFrames.delete(developedFrames.keys().next().value)
 }
 function developedPhoto(f){
  const p=developedFrames.get(f.id)
@@ -242,7 +242,7 @@ async function primeLiveGPU(gpu){
     let xy=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
     return vec4f(xy[n],0.,1.);
    }
-   struct Params{wb:vec4f,zone:vec4f,light:vec4f,color:vec4f,edge:vec4f,shade:vec4f,mid:vec4f,lit:vec4f,hdr:vec4f}
+   struct Params{wb:vec4f,zone:vec4f,light:vec4f,color:vec4f,edge:vec4f,shade:vec4f,mid:vec4f,lit:vec4f,hdr:vec4f,raw:vec4f}
    @group(0) @binding(0) var photo:texture_2d<u32>;
    @group(0) @binding(1) var<uniform> u:Params;
    @group(0) @binding(2) var<storage,read> curve:array<f32>;
@@ -257,6 +257,19 @@ async function primeLiveGPU(gpu){
     let pix=vec4f(textureLoad(photo,vec2i(p.xy),0))/65535.;
     let Y=vec3f(.2289746,.6917385,.0792869);
     var a=pix.rgb*u.wb.xyz;
+    var sourceGain=pix.a*4.;
+    if(u.raw.x>0.){
+     // The original texture carries the default shoulder plus its inverse
+     // gain. Reconstruct scene-linear RGB before WB and exposure.
+     let scene=select(pow((pix.rgb+.055)/1.055,vec3f(2.4)),pix.rgb/12.92,pix.rgb<=vec3f(.04045))*exp2(sourceGain)*u.wb.xyz;
+     let peak=max(scene.x,max(scene.y,scene.z));
+     let lift=exp2(u.raw.y*1.6*peak/(peak+.65));
+     let over=max(0.,peak*lift-u.raw.x);
+     let ratio=1.-over/(1.-u.raw.x+over)*over/max(1e-8,peak*lift);
+     let rgb=max(scene*(lift*ratio),vec3f(0.));
+     a=select(1.055*pow(rgb,vec3f(1./2.4))-.055,12.92*rgb,rgb<=vec3f(.0031308));
+     sourceGain=-log2(max(ratio,.0625));
+    }
     let y=clamp(dot(a,Y),0.,1.);
     let m=1.-y;
     var g=(u.zone.x*cube3(m)+u.zone.y*cube3(y))*y*m*2.7;
@@ -276,7 +289,7 @@ async function primeLiveGPU(gpu){
     let radius=clamp((dot(coord,coord)-u.edge.y)/(1.-u.edge.y*.5),0.,2.);
     var c=clamp(a*(1.-pow(radius,u.edge.z)*u.edge.x),vec3f(0.),vec3f(1.));
     let lum=dot(c,Y);
-    let gain=min(4.,u.hdr.x*select(pix.a*4.,smoothstep(.42,.98,lum)*u.hdr.y,u.hdr.y>0.));
+    let gain=min(4.,u.hdr.x*select(sourceGain,smoothstep(.42,.98,lum)*u.hdr.y,u.hdr.y>0.));
     let sc=1.+u.hdr.w*(1.-lum)*(1.-lum)*1.7+u.hdr.z*(.105*gain-.215*cube3(lum));
     c=clamp(c*sc,vec3f(0.),vec3f(1.));
     let lin=select(pow((c+.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(.04045));
@@ -285,7 +298,7 @@ async function primeLiveGPU(gpu){
    }`})
   const pipe=await gpu.createRenderPipelineAsync({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba16float'}]}})
   if(device!==gpu)return
-  liveGPU={gpu,pipe,curves:gpu.createBuffer({size:49152,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST}),buffer:gpu.createBuffer({size:144,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
+  liveGPU={gpu,pipe,curves:gpu.createBuffer({size:49152,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST}),buffer:gpu.createBuffer({size:160,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
  }catch(e){console.warn('Interactive shader',e)}
 }
 function zoneColor(k,def){
@@ -295,6 +308,8 @@ function zoneColor(k,def){
  return [...rgb.map(c=>(c-y)*power),0]
 }
 function liveGrade(){
+ const raw=active()?.linearRaw
+ if(isNegative(active())&&!raw)return false
  const g=liveGPU,orig=$('orig'),target=$('out')
  if(!g||!device||g.gpu!==device||!$('gpuPreview').checked||![0,5,7].includes(panel)||room!=='edit'||renderedId!==id||
     !orig._setup||!target._setup||!orig._pixels||resetView||frameGeometry!==geometryKey(d)||whole||aiMode||overlay!==-1||inspectExposure||gamutWarning||
@@ -312,12 +327,13 @@ function liveGrade(){
   const v=k=>(d[k]||0)*.01,ev=(d.ev||0)/2.2,a=v('warm')*.22,b=v('tint')
   const feather=1.6*2**((50-(d.vFeather??50))/39)
   const data=new Float32Array([
-   2**(ev+a+b*.06),2**(ev-b*.15),2**(ev-a+b*.04),extended&&d.hdr?1:0,
-   v('shadow'),v('high'),v('mid'),v('white'),v('black'),v('contrast'),v('haze'),v('fade'),
+   ...(raw?[2**((d.ev||0)+v('warm')*.48+b*.13),2**((d.ev||0)-b*.33),2**((d.ev||0)-v('warm')*.48+b*.09)]:[2**(ev+a+b*.06),2**(ev-b*.15),2**(ev-a+b*.04)]),extended&&d.hdr?1:0,
+   v('shadow'),raw?0:v('high'),v('mid'),v('white'),v('black'),v('contrast'),v('haze'),v('fade'),
    v('sat'),v('vib'),v('colorBalance'),0,v('vignette')*.2*2**(1.6-feather),((d.vCenter??50)-50)*.012,feather,d.curves?1:0,
    ...zoneColor('sh',215),...zoneColor('md',35),...zoneColor('hi',48),
-   d.hdr?(d.strength??100)/100:0,d.synthetic||!(active()?.peak>1)?(d.headroom??1.5):0,
-   d.hdr?(d.compress??42)/100:0,d.hdr?(d.fill??18)/100:0
+   d.hdr?(d.strength??100)/100:0,!raw&&(d.synthetic||!(active()?.peak>1))?(d.headroom??1.5):0,
+   d.hdr?(d.compress??(raw?0:42))/100:0,d.hdr?(d.fill??(raw?0:18))/100:0,
+   raw ? .84-.0068*(d.rawRecovery??50) : 0,v('high'),0,0
   ])
   device.queue.writeBuffer(g.buffer,0,data)
   const encoder=device.createCommandEncoder()

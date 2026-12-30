@@ -1,6 +1,6 @@
 // Public categories are distinct from the existing tool indices (keyboard shortcuts, undo).
-const categories=[[0,'基础调整','sliders-horizontal'],[1,'色彩风格','palette'],[6,'蒙版','blend'],[2,'AI','sparkles'],[4,'历史','history']]
-const basicSections=[[0,'光色'],[3,'构图'],[7,'曲线'],[5,'HDR']]
+const categories=[[0,'基础调整','sliders-horizontal'],[1,'色彩风格','palette'],[6,'蒙版','blend'],[2,'AI','sparkles'],[4,'流程','list-checks']]
+const basicSections=[[0,'光色'],[8,'调色板'],[3,'构图'],[7,'曲线'],[5,'HDR/RAW']]
 const category=()=>basicSections.some(([k])=>panel===k)?0:panel
 let basicIndex=0,styleScope='roll',lookRequest=0,lookPage='',lookSrc=[],styleDraft=null,styleSaving=null,styleSerial=0,styleLast=null,stockGroup=stored('stockTab',true)
 function categoriesUI(){
@@ -72,25 +72,22 @@ function receiveStyle(v){
 }
 function chooseScope(scope){
  if(styleSaving)return
- if(styleDraft)return leaveStyle(()=>chooseScope(scope))
+ if(styleDraft){showPanel();return leaveStyle(()=>chooseScope(scope))}
  styleScope=scope;showPanel()
 }
 function stylePanel(a,singleExtras){
  const shared=wholeScope(),recipes=styleRecipes(),look=currentStyle()
  const n=shared?styleRows().length:1
- let body=''
- if(!isBack&&frameFolder(active()))body='<div class="seg scopeChoice"><button class="'+(shared?'on':'')+'" onclick="chooseScope(&quot;roll&quot;)">整卷 · '+styleRows().length+' 张</button><button class="'+(!shared?'on':'')+'" onclick="chooseScope(&quot;photo&quot;)">单张</button></div>'
+ const scope=isBack||guide?.key===id&&guide.k==='film'||!frameFolder(active())?'':'<select class=styleScope aria-label="调整范围" onchange="chooseScope(this.value)"><option value=roll '+(shared?'selected':'')+'>整卷调整</option><option value=photo '+(!shared?'selected':'')+'>单张调整</option></select>'
  const sel=stockGroup?currentFilm():shared?(look?!look.filmGroup?look.index:-1:0):d.preset??0
  const name=shared?(loadedAlbum()?.name||String(active().file).split(/[\\/]/).at(-2)):'相机风格'
- body+='<div class=panel><div class="row styleTitle"><b class=cut '+(shared?'translate=no':'')+'>'+esc(name)+'</b></div>'
- body+='<div class="seg styleFamily"><button class="'+(stockGroup&&!padPage?'on':'')+'" onclick="padSelect(false,true)">胶片</button><button class="'+(!stockGroup&&!padPage?'on':'')+'" onclick="padSelect(false,false)">影调</button><button class="'+(padPage?'on':'')+'" onclick="padSelect(true)">调色板</button></div>'
- if(!padPage){
+ let body='<div class=panel><div class="row styleTitle"><b class=cut '+(shared?'translate=no':'')+'>'+esc(name)+'</b>'+scope+'</div>'
+ body+='<div class="seg styleFamily"><button class="'+(stockGroup?'on':'')+'" onclick="stockMode(true)">胶片</button><button class="'+(!stockGroup?'on':'')+'" onclick="stockMode(false)">影调</button></div>'
  if(stockGroup)body+=stockChoices(recipes,sel)
  else body+='<div class="looks styleChoices">'+recipes.map(([name],i)=>'<button aria-pressed="'+(i===sel)+'" class="'+(i===sel?'on':'')+'" onclick="chooseLook('+i+')"><img decoding=async id="look'+i+'"><span>'+esc(name)+'</span></button>').join('')+'</div>'
- }
  if(shared){
   const values=look?.tune||{}
-  if(look&&!padPage){
+  if(look){
    body+='<div class="row fineHeading"><b>整卷微调</b><small class=cut translate=no>'+esc(look.name)+'</small></div><div class=rollSliders>'
    for(const [key,label,min,max,val] of [['mix','强度',0,100,100],['warm','色温',-50,50,0],['contrast','对比度',-50,50,0],['sat','饱和度',-50,50,0]]){
     const value=key==='mix'?look.mix:values[key]??val
@@ -100,14 +97,14 @@ function stylePanel(a,singleExtras){
   }
   body+='<div class=styleCommit><button id=discardLook onclick="discardStyle()">取消</button><button class=primary id=commitLook onclick="saveStyle()">应用到整卷 · '+n+' 张</button></div>'
   if(!styleDraft&&styleLast&&styleLast.folder===frameFolder(active()))body+='<button class="wide sub" onclick="undoRollLook()">'+ic('undo-2')+'撤回整卷风格</button>'
- }else if(!padPage)body+=singleExtras
+ }else body+=stockGroup?singleExtras:'<details class=styleExtra '+(a.queryExtra?'open':'')+' ontoggle="if(this.isConnected)this.closest(\'#inspector\').queryExtra=this.open"><summary>胶片冲印与参考色彩</summary>'+singleExtras+'</details>'
  a.innerHTML=body+'</div>'
  if($('filmRack')){
   const rack=$('filmRack')
   rack.scrollTop=filmScroll
   rack.onscroll=()=>filmScroll=rack.scrollTop
  }
- if(padPage)createPad(a,false);else requestSamples(recipes)
+ requestSamples(recipes)
  if(shared){
   restoreButton(a.querySelector('.styleTitle'),'整卷风格',()=>pickRollLook(null))
   restoreButton(a.querySelector('.fineHeading'),'整卷微调',()=>{if(look)pickRollLook({...look,mix:100,tune:{},params:{...look.base}})})
@@ -144,7 +141,7 @@ function tuneRoll(key,value,input){
 function settleStyle(){
  syncTransport()
  proofBatch++;scheduleStripLooks(150)
- cancelAnimationFrame(pendingFast);pendingFast=null;clearTimeout(qualityTimer);render()
+ scheduleQuick(105)
 }
 function discardStyle(){
  if(styleSaving)return

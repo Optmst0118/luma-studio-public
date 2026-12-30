@@ -11,7 +11,7 @@ function goRoom(next){
   $('labButton').classList.remove('waiting');labPhoto=null;refreshProof=false;pageSource=reelSource=null;$('paperDialog').close()
  }
  if(next==='output'&&room!=='output')outputOrigin=room
- room=next
+ room=next;queueMasks()
  if(room==='edit'&&panel===3)prepareCrop()
  warmSurfaces()
  if(next==='edit'&&panelStale)showPanel()
@@ -77,7 +77,7 @@ function togglePaperExport(){
  printMode=$('printCheck').checked
  document.body.classList.toggle('printing',printMode)
  if(printMode){
-  $('range').value=printBatch()?'checked':'one';$('paperDialog').show()
+  $('paperDialog').show()
   if(printSource!==id||!pageSource){
    refreshProof=true;loadNote(id)
    if(seq===ticket&&sampleBuffer&&!lastFast)refreshPrintSource()
@@ -85,11 +85,12 @@ function togglePaperExport(){
   }else layoutPage()
  }
  else $('paperDialog').close()
- $('range').disabled=printMode&&contactMode
+ $('range').disabled=false
  const contact=contactMode&&printMode
  txt('printLabel',contact?'使用接触印样 · '+sheetRows().length+' 帧':'使用冲印排版 · 当前照片')
  $('names').hidden=isBack||contact
- $('range').parentNode.hidden=contact
+ $('range').parentNode.hidden=false
+ if(contact){sheetIndex=0;layoutPage()}
  $('grades').hidden=printMode||isBack
  $('customExport').hidden=printMode||gradeIndex!==3||isBack
  summary();queueWings()
@@ -103,12 +104,12 @@ function pageSelect(f){
  if(id!==f.id)return
  if(sheetVisible()){
   refreshProof=true;loadNote(id);frameControls(catalog[+$("paper").value].window)
-  if(printMode){$('submit').disabled=true;txt('submit','正在读取照片…');$('customTitle').value='';$('range').value='one'}
+  if(printMode){$('submit').disabled=true;txt('submit','正在读取照片…');$('customTitle').value=''}
   previewOnPaper(f)
   return
  }
  if(room==='output'){
-  $('customTitle').value='';$('range').value='one';summary()
+  $('customTitle').value='';summary()
  }
 }
 function stepInOrder(n){

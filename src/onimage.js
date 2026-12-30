@@ -1,15 +1,30 @@
 let probe='',probeDrag=null,matteRequest=null,matteClock=0,brushTip=0
 const brushTips=[['软笔',86,.48],['硬笔',8,1],['喷笔',100,.21]]
+let maskWarmTimer,warmingPhoto=''
+function queueMasks(){
+ clearTimeout(maskWarmTimer)
+ if(!id||room!=='edit'||isBack||warmingPhoto===id)return
+ const key=id
+ function idle(){
+  if(key!==id||room!=='edit')return
+  if(pendingFast||painting||drag||lastFast||renderedId!==key){
+   maskWarmTimer=setTimeout(idle,350);return
+  }
+  warmingPhoto=key;send({op:'warmMasks',id:key})
+ }
+ maskWarmTimer=setTimeout(idle,panel===6?110:1350)
+}
 const machineKinds=['face','person','autoSky']
 function requestMatte(kind){
  if(!id||refuseEdit()||matteRequest)return
- matteRequest={id,num:++matteClock,kind};showPanel()
- send({op:'findSubject',...matteRequest})
+ matteRequest={id,num:++matteClock,kind,geometry:geometryKey(d)};showPanel()
+ send({op:'findSubject',...matteRequest,d:{rotation:d.rotation,flip:d.flip,crop:d.crop,ratio:d.ratio,cx:d.cx,cy:d.cy}})
 }
 function receiveMatte(v){
  if(v.matteReady!==matteRequest?.num)return
- matteRequest=null
+ const before=matteRequest.geometry;matteRequest=null
  if(id!==v.id||room!=='edit'||panel!==6||protectedPhoto())return
+ if(before!==geometryKey(d))return requestMatte(v.kind)
  if(v.matteError||!v.found){
   showPanel();toast(v.matteError?'识别失败，请重试':'未识别到'+masknames[v.kind]);return
  }
@@ -18,7 +33,7 @@ function receiveMatte(v){
 function maskShelf(){
  const cells=[['face','scan-face'],['person','person-standing'],['autoSky','cloud'],['brush','paintbrush'],['gradient','blend'],['radial','circle'],['color','pipette'],['light','sun'],['shade','moon']]
  if(active().sky)cells.push(['sky','cloud-sun'])
- if(active().peak>1)cells.push(['gain','sparkles'])
+ if(active().linearRaw||active().peak>1)cells.push(['gain','sparkles'])
  return '<div class="maskShelf">'+cells.map(([k,icon])=>'<button type=button data-create="'+k+'" '+(matteRequest&&machineKinds.includes(k)?'disabled':'')+' onclick="addLayer(this.dataset.create)">'+ic(icon)+'<span>'+(matteRequest?.kind===k?'识别中…':masknames[k])+'</span></button>').join('')+'</div>'
 }
 function tipControls(){
@@ -26,7 +41,7 @@ function tipControls(){
 }
 function retouchUI(m){
  const enabled=m.skinLow||m.skinHigh
- return '<details class=skin '+(m.type==='face'||enabled?'open':'')+'><summary>高低频磨皮</summary><div class=seg><button onclick="skinMix(36,8)">自然</button><button onclick="skinMix(63,13)">柔和</button><button onclick="skinMix(0,0)">复位</button></div>'+sliderMask(['skinLow','低频肤色',0,100,1,0])+sliderMask(['skinHigh','高频细节',-60,60,1,0])+'</details>'
+ return '<details class=skin '+(m.type==='face'||enabled?'open':'')+'><summary>高低频磨皮</summary><div class=seg><button onclick="skinMix(36,8)">自然</button><button onclick="skinMix(63,-18)">柔和</button><button onclick="skinMix(0,0)">复位</button></div>'+sliderMask(['skinLow','低频肤色',0,100,1,0])+sliderMask(['skinHigh','高频细节',-60,60,1,0])+'</details>'
 }
 function skinMix(skinLow,skinHigh){
  const masks=copy(d.masks);Object.assign(masks[maskIndex],{skinLow,skinHigh})

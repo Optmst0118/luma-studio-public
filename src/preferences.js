@@ -11,7 +11,7 @@ function storeLocal(key,value){
 }
 const prefs=stored('desk.v2',{}),paperState=prefs.paper||[{},{}]
 const paperFields=['edge','resolution','direction','coverageMode','perPage','printAdvanced']
-const proFields=['fmt','limit','quality','keepExif'],deskFields=['startupView','density','advanceRating','wrapFrames','gpuPreview','motionSpeed','provider','cloudLimit','hdrDisplay','order','pairRaw','fanCount','tileSize','naming','capture','stampDate','hand','inkTone','language','previewQuality','showSides','reduceMotion']
+const proFields=['fmt','limit','quality'],deskFields=['keepExif','keepGPS','startupView','density','advanceRating','wrapFrames','gpuPreview','motionSpeed','provider','cloudLimit','hdrDisplay','order','pairRaw','fanCount','tileSize','naming','capture','stampDate','hand','inkTone','language','previewQuality','showSides','reduceMotion']
 const captionFields=['inscription','place']
 let prefTimer,resizeTimer,deskReady=false
 function readControls(ids){
@@ -89,7 +89,9 @@ function writeDraft(f){
 }
 function fileRecord(f,drafts=null){
  const draft=!isBack&&(!drafts||drafts.has(f.id))&&stored('draft.'+f.id)
- return {...f,applied:copy(f.d),d:draft&&JSON.stringify(f.d)===JSON.stringify(draft.base)?draft.d:f.d,undo:[],redo:[]}
+ const initial=isNegative(f)&&!isBack&&f.d.hdr==null&&Object.keys(f.d).every(k=>k==='rating'||k==='rollLook')?{...f.d,hdr:true,compress:0,fill:0}:f.d
+ const restore=draft&&[initial,f.d].some(v=>JSON.stringify(v)===JSON.stringify(draft.base))
+ return {...f,applied:copy(initial),d:restore?draft.d:initial,undo:[],redo:[]}
 }
 function previewLimit(){
  const q=$('previewQuality').value
@@ -103,6 +105,7 @@ function pageLimit(){
  return Math.min(previewLimit(),Math.max(1800,Math.ceil(Math.max(area.clientWidth,area.clientHeight)*devicePixelRatio*1.25)))
 }
 function restorePreferences(){
+ if(prefs.pro)delete prefs.pro.keepExif
  putControls(prefs.controls)
  hdrWanted=$('hdrDisplay').checked
  panel=Number.isInteger(prefs.panel)&&tools[prefs.panel]?prefs.panel:0

@@ -2,14 +2,15 @@ let refine=false,pickingColor=false,sampleBuffer=null
 let overlay=-1,maskIndex=0,painting=false,erase=false,brushSize=5,renderClock=0,pendingFast
 const masknames={face:'人脸',person:'人物',autoSky:'天空',sky:'Apple 天空',gain:'增益高光',color:'颜色范围',gradient:'线性渐变',light:'高光范围',shade:'阴影范围',radial:'径向渐变',brush:'画笔'}
 function dynamic(a){
- const f=active(),ms=d.masks||[],peak=f.peak||1,src=peak>1&&!d.synthetic
+ const f=active(),ms=d.masks||[],peak=f.peak||1,raw=f.linearRaw,src=raw||peak>1&&!d.synthetic
  if(maskIndex>=ms.length)maskIndex=Math.max(0,ms.length-1)
  const m=ms[maskIndex]
- a.innerHTML='<div class=panel><div class=row><b>高动态范围</b><button class="'+(d.hdr?'on':'sub')+'" onclick="hdrToggle()">'+(d.hdr?'已启用':'启用 HDR')+'</button></div>'+
- '<div class=hint>'+(src?(f.pq?'HDR P3 · ':f.ultra?'Ultra HDR · ':'Apple 增益图 · ')+peak.toFixed(2)+'× 峰值余量':'单张亮度扩展 · 无法找回纯白细节')+'</div>'+
+ a.innerHTML='<div class=panel><div class=row><b>HDR/RAW</b><button class="'+(d.hdr?'on':'sub')+'" onclick="hdrToggle()">'+(d.hdr?'已启用':'启用 HDR')+'</button></div>'+
+ '<div class=hint>'+(raw?'RAW · 16-bit Linear P3':isNegative(f)?(f.linearRaw===false?'RAW · TIFF 兼容解码':'RAW · 正在解码'):src?(f.pq?'HDR P3 · ':f.ultra?'Ultra HDR · ':'Apple 增益图 · ')+peak.toFixed(2)+'× 峰值余量':'单张亮度扩展 · 无法找回纯白细节')+'</div>'+
+ (raw?slider(['rawRecovery','高光保留',0,100,1,50]):'')+
  (d.hdr?'<div class=seg><button id=sdrView class="'+(overlay!==-2?'on':'')+'" onclick="showMask(-1)">'+(extended?'实时 HDR':'SDR 映射')+'</button><button id=gainView class="'+(overlay===-2?'on':'')+'" onclick="showMask(-2)">增益分布</button></div>'+
- slider(['strength','增益强度',0,150,1,100])+(!src?slider(['headroom','扩展 EV',.25,4,.05,1.5]):'')+slider(['compress','亮部压缩',0,100,1,42])+slider(['fill','暗部补光',0,100,1,18])+
- (peak>1?'<button class="wide muted" onclick="update(&quot;增益来源&quot;,{synthetic:!d.synthetic})">'+(src?'改用亮度扩展':'使用内嵌增益图')+'</button>':''):'')+
+ slider(['strength','增益强度',0,150,1,100])+(!src?slider(['headroom','扩展 EV',.25,4,.05,1.5]):'')+slider(['compress','亮部压缩',0,100,1,raw?0:42])+slider(['fill','暗部补光',0,100,1,raw?0:18])+
+ (!raw&&peak>1?'<button class="wide muted" onclick="update(&quot;增益来源&quot;,{synthetic:!d.synthetic})">'+(src?'改用亮度扩展':'使用内嵌增益图')+'</button>':''):'')+
  '<div class=rule></div><div class=row><b>局部蒙版</b></div>'+
  ms.map((x,i)=>'<div class="row maskrow"><button class="'+(maskIndex===i?'on':'')+'" onclick="refine=false;pickingColor=false;maskIndex='+i+';showMask('+i+')">'+ic('layers')+(i+1)+'　'+masknames[x.type]+'</button><div class=push></div><button onclick="modify('+i+',&quot;disabled&quot;)" title="显示或隐藏">'+ic(x.disabled?'eye-off':'eye')+'</button><button title="删除此蒙版" onclick="removeLayer('+i+')">'+ic('trash-2')+'</button></div>').join('')+
  (m?'<div class="seg"><button id=coverage class="'+(overlay===maskIndex?'on':'')+'" onclick="showMask(overlay===maskIndex?-1:maskIndex)">红色覆盖</button><button class="'+(m.invert?'on':'')+'" onclick="modify(maskIndex,&quot;invert&quot;)">反选</button></div>'+
@@ -25,6 +26,12 @@ function dynamic(a){
  if(panel===5){
   const rule=container.querySelector('.rule')
   while(rule.nextSibling)rule.nextSibling.remove()
+  const pair=editorPair()
+  if(pair){
+   const choices=el('div',['raw','jpg'].map(k=>'<button class="'+(f===pair[k]?'on':'')+'" aria-pressed="'+(f===pair[k])+'" data-variant="'+k+'">'+k.toUpperCase()+'</button>').join(''))
+   choices.className='seg rawSources';choices.onclick=e=>{if(e.target.dataset.variant)pickVariant(e.target.dataset.variant)}
+   container.querySelector('.hint').before(choices)
+  }
   if(d.hdr&&device)container.insertAdjacentHTML('beforeend','<div class=scope><div class=row><b>高光检查</b><button id=evLabel class=sub onclick="showExposure(0)">复位</button></div><input id=exposureScope type=range min=-4 max=0 step=.1 value="'+inspectExposure+'" oninput="showExposure(+this.value)" title="临时降低预览曝光，检查增益图叠加后的高光"><div class=row><small id=lightPeak></small><small>仅预览</small></div></div>')
   updateScope()
   container.insertAdjacentHTML('beforeend','<button class="sub wide"  onclick="tab(6)">局部蒙版　'+ms.length+'　›</button>')
@@ -45,7 +52,7 @@ function dynamic(a){
  }
  canvas.classList.toggle('brush',panel===6&&(refine||pickingColor||['brush','gradient','radial'].includes(m?.type)))
 }
-function hdrToggle(){inspectExposure=0;overlay=-1;update('HDR',{...((active().ultra||active().pq)?{compress:d.compress??0,fill:d.fill??0}:{}),hdr:!d.hdr});$('fmt').value=d.hdr?'hdr':'tif'}
+function hdrToggle(){inspectExposure=0;overlay=-1;update('HDR',{...((active().linearRaw||active().ultra||active().pq)?{compress:d.compress??0,fill:d.fill??0}:{}),hdr:!d.hdr});$('fmt').value=d.hdr?'hdr':'tif'}
 function sliderMask(args){let m=d.masks[maskIndex];return slider(args,m).replace('data-s=','data-local="1" data-s=')}
 function modify(i,key){let layers=copy(d.masks);layers[i][key]=!layers[i][key];update('蒙版开关',{masks:layers})}
 function addLayer(t,ready=false){
@@ -70,19 +77,19 @@ function penDown(e){
  if(!refine&&d.masks[maskIndex].type!=='brush')return false
  commit('蒙版画笔');painting=true;overlay=maskIndex
  prepareInk(getBox(img))
- let m=d.masks[maskIndex];let strokes=m.type==='brush'?m.strokes:(m.touches??=[]);strokes.push({pts:[],r:brushSize,v:erase?0:1,soft:brushTips[brushTip][1],flow:brushTips[brushTip][2]});strokePoint(e);return true
+ let m=d.masks[maskIndex];let strokes=m.type==='brush'?m.strokes:(m.touches??=[]);strokes.push({pts:[],geo:['rotation','flip','ratio','crop','cx','cy'].map(k=>d[k]||0),r:brushSize,v:erase?0:1,soft:brushTips[brushTip][1],flow:brushTips[brushTip][2]});strokePoint(e);return true
 }
 function penUp(){if(!painting)return;painting=false;showPanel();save();render()}
 function tracking(){if(busy&&job==='patch'){$('stop').hidden=false;txt('message',(stage||'启动本地模型')+'　'+Math.floor((performance.now()-renderClock)/1000)+' s')}}
 function statusText(){
  if(!id)return
- let s=active(),label=s.peak>1?'HDR '+s.peak.toFixed(2)+'×':d.hdr?'扩展 HDR':''
+ let s=active(),label=s.linearRaw?(d.hdr?'RAW · HDR':'RAW'):s.peak>1?'HDR '+s.peak.toFixed(2)+'×':d.hdr?'扩展 HDR':''
  txt('dims',[s.w?s.w+' × '+s.h:'正在解码',label].filter(Boolean).join('  ·  '))
 }
-function scheduleQuick(){
+function scheduleQuick(delay=175){
  clearTimeout(qualityTimer)
  if(!pendingFast)pendingFast=requestAnimationFrame(()=>{pendingFast=null;render(true)})
- qualityTimer=setTimeout(()=>render(),175)
+ qualityTimer=setTimeout(()=>render(),delay)
 }
 
 let tileSeq=0,tileTimer,tileKey='',tileBounds=null,lastFast=false

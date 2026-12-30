@@ -1,14 +1,21 @@
 from photo import *
 from neural import Neural
-import palette
+import palette,rawdev,darkroom,capturemeta
 import hdr,displayinfo,naming,photoprint,sources,rolls,remote_edit
 from scene import genkey
 def pixels(a,gain,p):
  buf=np.empty((*a.shape[:2],4),np.uint16)
- buf[:,:,:3]=a
- if gain is None:buf[:,:,3]=0
- else:buf[:,:,3]=np.clip(gain*16383.75+.5,0,65535).astype(np.uint16)
+ if gain is None:cv2.mixChannels([a],[buf],[0,0,1,1,2,2,-1,3])
+ else:
+  plane=cv2.multiply(gain,16383.75,dtype=cv2.CV_16U)
+  cv2.mixChannels([a,plane],[buf],[0,0,1,1,2,2,3,3])
  tmpfile=p.with_suffix('.part');buf.tofile(tmpfile);os.replace(tmpfile,p)
+def write_source(a,d,f,k,path,coords=None):
+ if k in rawdev.calibration:
+  rgb,gain=rawdev.develop(a,k,{})
+  pixels(rgb,gain,path)
+ else:pixels(a,source_gain(a,d,f,k,coords),path)
+
 def source_gain(a,d,f,k,coords=None):
  aux=hdr.maps(f,k)
  if 'hdrgainmap' not in aux:return None
@@ -29,7 +36,7 @@ def scene_mix(raw,z,d,coords=None):
  if raw.shape!=z.shape:z=cv2.resize(z,(raw.shape[1],raw.shape[0]),interpolation=cv2.INTER_AREA if z.shape[0]>=raw.shape[0] else cv2.INTER_CUBIC)
  return blend(raw,z,d)
 def stage_scene(k,d):
- a=geometry(full(k),d);path=genkey(k,d)
+ a=rawdev.preview(geometry(full(k),d),k);path=genkey(k,d)
  if not path.exists():
   z=ai(a,{**d,'mix':100},k)
   if cancel.is_set():raise InterruptedError('取消')
@@ -137,7 +144,8 @@ def full(k):
   if pending is None:inflight[k]=task=Future()
  if pending is not None:return pending.result()
  try:
-  a=decode(f)
+  a=read_negative(f,k) if f.suffix[1:].lower() in RAW else decode(f)
+  darkroom.source_sizes[k]=(a.shape[1],a.shape[0])
   with decode_lock:
    budget=1536*1024*1024
    while cache and (len(cache)>=6 or sum(v.nbytes for v in cache.values())+a.nbytes>budget):
@@ -150,6 +158,15 @@ def full(k):
   raise
  finally:
   with decode_lock:inflight.pop(k,None)
+def detection_source(f,k):
+ src=large_source(f)
+ if src is not None:
+  darkroom.source_sizes[k]=(src.width,src.height)
+  return stream_pixels(src,1440)
+ if paths.get(k)==f:return rawdev.preview(small(full(k),1440),k)
+ a=decode(f);darkroom.source_sizes[k]=(a.shape[1],a.shape[0]);return small(a,1440)
+darkroom.source_reader=detection_source
+
 def rect(a,d):
  h,w=a.shape[:2]
  n=128 if d.get('model')==5 else int(d.get('patch',384))
@@ -186,9 +203,9 @@ def proof_worker(q,f):
    raw=small(geometry(src,d,False),limit)
    del src
   scene=cached_scene(k,d)
-  a=process(scene_mix(raw,scene,d) if scene is not None else raw,d,False)
+  buffer,d,aux=rawdev.prepare(raw,k,d,hdr.maps(f,k))
+  a=process(scene_mix(buffer,scene,d) if scene is not None else buffer,d,False)
   if obsolete():return
-  aux=hdr.maps(f,k)
   b,gain=hdr.finish(a,d,aux)
   if obsolete():return
   # Released by the reader after the last chunk. Never reuse a name mid-read.
@@ -197,7 +214,7 @@ def proof_worker(q,f):
   base=None
   if q.get('fullFrame'):
    base=genid('plain'+str(serial)).with_suffix('.pix')
-   pixels(raw,source_gain(raw,d,f,k),base)
+   write_source(raw,d,f,k,base)
   emit(surface=serial,id=k,w=b.shape[1],h=b.shape[0],file=out.name,base=base and base.name)
  except Exception as e:
   if not obsolete():emit(surface=serial,id=k,failed=log(e))
@@ -211,7 +228,7 @@ def demand_proofs(q):
 
 def previewloop():
  prev=None;big=None;stream=None;original=None;bases={};proxy=None
- pre_mask_key=pre_mask=None
+ pre_mask_key=pre_mask=pre_aux=None
  while True:
   q=requests.get()
   while not requests.empty():q=requests.get()
@@ -222,7 +239,7 @@ def previewloop():
     f=paths[k]
     if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
     if k!=prev:
-     big=stream=prev=proxy=None;bases.clear();raw=a=b=gain=None
+     big=stream=prev=proxy=pre_mask_key=pre_mask=pre_aux=None;bases.clear();raw=a=b=gain=None
      stream=large_source(f)
      if stream is None:big=full(k)
      prev=k
@@ -231,8 +248,11 @@ def previewloop():
      original=stream_pixels(stream,640)
     else:
      height,width=big.shape[:2];original=small(big,640)
+    darkroom.source_sizes[k]=(width,height)
+    original=rawdev.preview(original,k)
     palette.prime(k,original)
-    emit(info=k,w=width,h=height,exif=metadata(f),stats=stats(original),**hdr.info(f,k))
+    source=rawdev.info(k) if k in rawdev.calibration else hdr.info(f,k)
+    emit(info=k,w=width,h=height,exif=metadata(f),stats=stats(original),**source)
    scene=cached_scene(k,d)
    if q.get('detail'):
     if not requests.empty():continue
@@ -246,12 +266,13 @@ def previewloop():
     if stream is not None:raw_tile=stream_pixels(geo.crop(x,y,min(n,W-x),min(n,H-y)))
     else:raw_tile=geo[y:y+n,x:x+n].copy()
     del geo
-    b=process(scene_mix(raw_tile,scene,d,coords) if scene is not None else raw_tile,d,patch=coords)
-    b,gain=hdr.finish(b,d,hdr.maps(paths[k],k),q.get('overlay',-1),coords)
+    tile,d,aux=rawdev.prepare(raw_tile,k,d,hdr.maps(paths[k],k))
+    b=process(scene_mix(tile,scene,d,coords) if scene is not None else tile,d,patch=coords)
+    b,gain=hdr.finish(b,d,aux,q.get('overlay',-1),coords)
     if not requests.empty():continue
     bn=genid('tile-b'+str(q['detail']%3));an=genid('tile-a'+str(q['detail']%3))
     bn=bn.with_suffix('.pix');an=an.with_suffix('.pix')
-    pixels(raw_tile,source_gain(raw_tile,d,paths[k],k,coords),bn);pixels(b,gain,an)
+    write_source(raw_tile,d,paths[k],k,bn,coords);pixels(b,gain,an)
     emit(detail=q['detail'],ticket=ticket,id=k,w=b.shape[1],h=b.shape[0],before=bn.name,after=an.name,bounds=[x/W,y/H,b.shape[1]/W,b.shape[0]/H])
     continue
    if not requests.empty():continue
@@ -294,27 +315,32 @@ def previewloop():
      bases.pop(evict)
     index=next(i for i in range(5) if genid('before'+str(i)).with_suffix('.pix') not in [b[1] for b in bases.values()])
     before=genid('before'+str(index))
-    before=before.with_suffix('.pix');pixels(raw,source_gain(raw,d,paths[k],k,coords),before);baseline_version=ticket;bases[base]=raw,before,ticket,coords
+    before=before.with_suffix('.pix');write_source(raw,d,paths[k],k,before,coords);baseline_version=ticket;bases[base]=raw,before,ticket,coords
+   cacheable=not patch and scene is None and (d.get('masks') or d.get('hdr'))
    has=patch and key in samples
-   if has:
-    b=samples[key]
-    if d.get('model') in (3,4) and not d.get('up'):b=cv2.resize(b,(raw.shape[1],raw.shape[0]),interpolation=cv2.INTER_AREA)
-    a=blend(raw,b,d)
-   elif not patch and scene is not None:a=scene_mix(raw,scene,d)
-   else:a=raw
-   # The HDR and local passes operate downstream. Moving a mask or adjusting
-   # its feather must not rerun film, denoise or global grading each time.
-   if fast and not patch and scene is None and (d.get('masks') or d.get('hdr')):
+   if cacheable:
+    # Each source version identifies a unique native crop and working size.
+    # Cache the unmasked image and RAW gain before any local or HDR operation.
     upstream={field:value for field,value in d.items() if field not in ('masks','hdr','strength','headroom','fill','compress','synthetic')}
-    stamp=(k,baseline_version,json.dumps(upstream,sort_keys=True,separators=(',',':')))
+    needs_gain=bool(d.get('hdr') or any(m.get('type')=='gain' for m in d.get('masks',[])))
+    stamp=(k,baseline_version,fast,needs_gain,json.dumps(upstream,sort_keys=True,separators=(',',':')))
     if stamp!=pre_mask_key:
-     pre_mask=process(a,d,True);pre_mask_key=stamp
-    b=pre_mask.copy()
-   else:b=process(a,d,fast,coords if patch and d.get("model",-1)<3 else None)
+     a,tuned,aux=rawdev.prepare(raw,k,d,hdr.maps(paths[k],k))
+     pre_mask=process(a,tuned,fast);pre_aux=aux;pre_mask_key=stamp
+    b=pre_mask.copy();aux=pre_aux
+   else:
+    raw,d,aux=rawdev.prepare(raw,k,d,hdr.maps(paths[k],k))
+    if has:
+     b=samples[key]
+     if d.get('model') in (3,4) and not d.get('up'):b=cv2.resize(b,(raw.shape[1],raw.shape[0]),interpolation=cv2.INTER_AREA)
+     a=blend(raw,b,d)
+    elif not patch and scene is not None:a=scene_mix(raw,scene,d)
+    else:a=raw
+    b=process(a,d,fast,coords if patch and d.get("model",-1)<3 else None)
    if not fast and not requests.empty():continue
    histogram=[]
-   b,gain=hdr.finish(b,d,hdr.maps(paths[k],k),q.get("overlay",-1),coords if patch else None,preview=lambda c:histogram.extend(meter(c)))
-   if not requests.empty() and (not fast or time.monotonic()-t<.025):continue
+   b,gain=hdr.finish(b,d,aux,q.get("overlay",-1),coords if patch else None,preview=lambda c:histogram.extend(meter(c)))
+   if not fast and not requests.empty():continue
    after=genid('after'+str(ticket%5)).with_suffix('.pix');pixels(b,gain,after)
    emit(render=ticket,id=k,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=before.name,after=after.name,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.monotonic()-t)))
   except Exception as e:
@@ -422,8 +448,8 @@ def output(k,d,q,dest):
   return path
  emit(stage='解码与构图',phase=1)
  base=full(k)
- if palette.options(d)[0]:palette.prime(k,base)
- a=geometry(base,d)
+ if palette.options(d)[0]:palette.prime(k,rawdev.preview(small(base,640),k))
+ a,d,aux=rawdev.prepare(geometry(base,d,False),k,d,hdr.maps(f,k))
  del base
  if q.get('send'):pass
  else:
@@ -433,9 +459,13 @@ def output(k,d,q,dest):
   else:a=ai(a,d,k)
  if cancel.is_set():raise InterruptedError('已取消')
  emit(stage='全分辨率调色',phase=2)
- a=process(a,d);a=small(a,int(q.get('limit',0)))
+ a=process(a,d)
+ limit=int(q.get('limit',0))
+ if 0<limit<max(a.shape[:2]):
+  scale=limit/max(a.shape[:2])
+  a=photoprint.continuous_tone(a,max(1,round(a.shape[1]*scale)),max(1,round(a.shape[0]*scale)))
  if fmt in ['hdr','linear','pq'] and not d.get('hdr'):raise ValueError('请先启用 HDR')
- a,gain=hdr.finish(a,d,hdr.maps(f,k))
+ a,gain=hdr.finish(a,d,aux)
  suffix={'print':'jpg','spng':'png','spng16':'png','stif':'tif','p3jpg':'jpg','hdr':'jpg','linear':'tif','pq':'heic'}.get(fmt,fmt)
  path=unique(dest,stem+('-Print' if fmt=='print' else '-HDR' if fmt in ('linear','hdr','pq') else '-Luma'),'.'+suffix)
  tmpfile=dest/('.luma-'+uuid.uuid4().hex+'.'+suffix)
@@ -443,8 +473,8 @@ def output(k,d,q,dest):
   emit(stage='色彩转换与编码',phase=3)
   date=naming.capture(f) if q.get('capture') else None
   tags=b''
-  if q.get('exif') and fmt in ('hdr','jpg','p3jpg'):
-   try:tags=camera_data(f,fmt!='jpg')
+  if q.get('exif') and not back:
+   try:tags=camera_data(f,fmt in ('p3jpg','hdr','pq','tif','linear','png'),bool(q.get('gps')))
    except Exception:pass
    if not tags:emit(note=f.name+' 没有可移植的拍摄参数')
   if date:
@@ -457,6 +487,8 @@ def output(k,d,q,dest):
    photoprint.save_page(convert(a,P3,SRGB.tobytes()),tmpfile,layout,SRGB.tobytes(),tags)
   elif fmt in ("hdr","linear","pq"):hdr.save_hdr(a,gain,tmpfile,fmt,int(q.get("quality",96)),tags,date)
   else:write(a,tmpfile,fmt,int(q.get('quality',95)),tags,date)
+  if tags and fmt in ('spng16','png'):capturemeta.png(tmpfile,tags)
+  if tags and fmt in ('stif','tif','linear'):capturemeta.tiff(tmpfile,tags)
   if cancel.is_set():raise InterruptedError('已取消')
   if back:
    if ident(f)!=k:raise ValueError('回传副本已被修改')
@@ -480,13 +512,13 @@ def contacts(q,dest):
    if cancel.is_set():raise InterruptedError()
    k=item['id'];d=item['d']
    base=full(k)
-   if palette.options(d)[0]:palette.prime(k,base)
-   raw=small(geometry(base,d),size)
+   if palette.options(d)[0]:palette.prime(k,rawdev.preview(small(base,640),k))
+   raw,d,aux=rawdev.prepare(small(geometry(base,d,False),size),k,d,hdr.maps(paths[k],k))
    del base
    scene=cached_scene(k,d)
    if scene is not None and d.get('mix',45)>0:raw=scene_mix(raw,scene,d)
    b=process(raw,d)
-   a,_=hdr.finish(b,d,hdr.maps(paths[k],k))
+   a,_=hdr.finish(b,d,aux)
    emit(progress=part.index(item)+1,total=len(part),seconds=round(time.monotonic()-t,1),contact=True)
    return Image.fromarray(cv2.convertScaleAbs(convert(a,P3,SRGB.tobytes()),alpha=1/257))
   temp=dest/('.luma-'+uuid.uuid4().hex+'.jpg')
@@ -509,10 +541,10 @@ def run(q):
    t=time.monotonic();path=stage_scene(k,d)
    emit(scene=k,elapsed=round(time.monotonic()-t,2),signature=q['signature'])
   elif op=='patch':
-   a=region(geometry(full(k),d),d);t=time.monotonic()
+   a=rawdev.preview(region(geometry(full(k),d),d),k);t=time.monotonic()
    ai(a,d,k,True);emit(ready=k,elapsed=round(time.monotonic()-t,2))
   elif op=='match':
-   f=Path(q['paths'][0]);emit(matched=k,reference=f.name,stats=[stats(full(k)),stats(decode(f))])
+   f=Path(q['paths'][0]);emit(matched=k,reference=f.name,stats=[stats(rawdev.preview(small(full(k),640),k)),stats(decode(f))])
   elif op=='rr':
    f=paths[k]
    if q.get('edited'):
@@ -577,12 +609,14 @@ def color_pass(q):
   tmp_lut=dest.with_suffix('.lutpart');rgba.tofile(tmp_lut);os.replace(tmp_lut,dest)
   emit(colorPass=q['ticket'],id=q['id'],lut=dest.name)
  except Exception:pass
-def one_look(k,source,recipe,index,request,dest):
+def one_look(k,source,recipe,index,request,dest,scene=None):
  try:
   if look_latest[0]!=request:return
   if not dest.exists():
+   source,recipe,aux=rawdev.prepare(source,k,recipe,hdr.maps(paths[k],k))
+   if scene is not None:source=scene_mix(source,scene,recipe)
    b=process(source,recipe,True)
-   if (recipe.get('hdr') or recipe.get('masks') or palette.options(recipe)[0]) and k in paths:b=hdr.finish(b,recipe,hdr.maps(paths[k],k))[0]
+   if (recipe.get('hdr') or recipe.get('masks') or palette.options(recipe)[0]) and k in paths:b=hdr.finish(b,recipe,aux)[0]
    if look_latest[0]!=request:return
    jpg(convert(b,P3,SRGB.tobytes()),dest,92)
   if look_latest[0]==request:emit(lookReady=k,request=request,index=index,url=dest.name)
@@ -594,7 +628,7 @@ def looks(q):
   options=q.get('source',{})
   for i,p in enumerate(q['presets']):
    p={**options,**p}
-   key=hashlib.blake2s(json.dumps(['v3',p],sort_keys=True).encode(),digest_size=8).hexdigest()
+   key=hashlib.blake2s(json.dumps(['v4' if paths[k].suffix[1:].lower() in RAW else 'v3',p],sort_keys=True).encode(),digest_size=8).hexdigest()
    dest=CACHE/('look-'+k+'-'+key+'.jpg')
    if dest.exists():emit(lookReady=k,request=request,index=i,url=dest.name)
    else:todo.append((p,i,dest))
@@ -602,19 +636,29 @@ def looks(q):
   src=preview_region(paths[k],options,430)
   if src is None:src=small(geometry(full(k),options,False),430)
   scene=cached_scene(k,options)
-  if scene is not None:src=scene_mix(src,scene,options)
   first=int(q.get('first',0))
   todo.sort(key=lambda t:(not first<=t[1]<first+8,abs(t[1]-first)))
   for p,i,dest in todo:
    if look_latest[0]!=request:break
-   look_workers.submit(one_look,k,src,p,i,request,dest)
+   look_workers.submit(one_look,k,src,p,i,request,dest,scene)
  except Exception as e:log(e)
-def find_subject(k,f,mode,num):
+matte_pool=ThreadPoolExecutor(1,thread_name_prefix='matte')
+matte_focus=[None]
+def warm_mattes(k,f):
+ try:
+  for kind in ('face','person','autoSky'):
+   if matte_focus[0]!=k or not requests.empty() or paths.get(k)!=f or busy.locked():return
+   darkroom.semantic(f,k,kind)
+ except Exception:pass  # Optional. A requested detection reports errors in the panel.
+
+def find_subject(k,f,mode,num,d):
  try:
   import darkroom
   if mode not in ('face','autoSky','person'):raise ValueError('unknown subject')
   z=darkroom.semantic(f,k,mode)
-  emit(matteReady=num,id=k,found=bool(np.count_nonzero(z>65)>8),kind=mode)
+  geom=tuple(d.get(field,0) for field in ('rotation','flip','ratio','crop','cx','cy'))
+  visible=hdr.project_mask(z,darkroom.source_sizes[k],geom,640,640,None)
+  emit(matteReady=num,id=k,found=bool(np.count_nonzero(visible>.25)>8),kind=mode)
  except Exception as e:
   log(e);emit(matteReady=num,id=k,matteError=True,kind=mode)
 palette_serial=[0]
@@ -626,7 +670,7 @@ def style_palette(k,f,serial,d):
   if not primed:
    original=preview_region(f,{},640)
    if original is None:original=small(full(k),640)
-   palette.prime(k,original)
+   palette.prime(k,rawdev.preview(original,k))
   if serial!=palette_serial[0]:return
   result=palette.proofs(f,k,d)
   if serial==palette_serial[0]:
@@ -639,8 +683,12 @@ def handle(q):
  if op=='paletteProof':
   palette_serial[0]=q['serial']
   look_reader.submit(style_palette,q['id'],paths[q['id']],q['serial'],q.get('d',{}));return
+ if op=='warmMasks':
+  k=matte_focus[0]=q.get('id')
+  if k in paths:matte_pool.submit(warm_mattes,k,paths[k])
+  return
  if op=='findSubject':
-  fast_ui.submit(find_subject,q['id'],paths[q['id']],q['kind'],q['num']);return
+  fast_ui.submit(find_subject,q['id'],paths[q['id']],q['kind'],q['num'],q.get('d',{}));return
  if op=='quit':
   if busy.locked():
    cancel.set();online.interrupt()

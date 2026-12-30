@@ -14,7 +14,11 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
-use wry::WebViewBuilderExtWindows;
+use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Environment12, ICoreWebView2_17, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+};
+use windows_core::{Interface, HSTRING};
 use wry::{http::Response, WebViewBuilder};
 // Bound individual WebView2 responses when transferring 16-bit RGBA surfaces.
 fn surface_bytes(path: &std::path::Path, query: Option<&str>) -> std::io::Result<Vec<u8>> {
@@ -49,6 +53,50 @@ fn readers(count: usize) -> impl Fn(ReadJob) + Send + Sync {
     move |job| {
         let i = position.fetch_add(1, Ordering::Relaxed) % pool.len();
         if let Err(e) = pool[i].send(job) { (e.0)(); }
+    }
+}
+// Transfer a single immutable 16-bit pixel chunk without routing it through
+// the browser HTTP stack. Only numeric process-prefixed cache frames are eligible.
+struct FrameBridge {
+    env: ICoreWebView2Environment12,
+    web: ICoreWebView2_17,
+}
+impl FrameBridge {
+    fn new(view: &wry::WebView) -> Option<Self> {
+        let env = view.environment().cast().ok()?;
+        let web = unsafe { view.controller().CoreWebView2().ok()? }.cast().ok()?;
+        Some(Self { env, web })
+    }
+    fn post(&self, cache: &std::path::Path, q: &Value, id: u64) -> Option<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        const MAX: u64 = 8 * 1024 * 1024;
+        let name = q["file"].as_str()?;
+        let part = q["part"].as_u64()?;
+        // A venv launcher and its Python interpreter have different PIDs.
+        let (pid, frame) = name.split_once('-')?;
+        pid.parse::<u32>().ok()?;
+        if !["after","before","tile-a","tile-b"].iter().any(|key| frame.starts_with(key))
+            || !name.ends_with(".pix") || name.len() > 84
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            || part > 512 { return None; }
+        let mut file = fs::File::open(cache.join(name)).ok()?;
+        let offset = part * MAX;
+        let count = file.metadata().ok()?.len().checked_sub(offset)?.min(MAX);
+        if count == 0 { return None; }
+        if offset != 0 { file.seek(SeekFrom::Start(offset)).ok()?; }
+        let info = HSTRING::from(format!(r#"{{"luma":{id}}}"#));
+        // WebView2 owns a fresh mapping of exactly count bytes. No other
+        // process can access it until read_exact succeeds and we publish it.
+        unsafe {
+            let buffer = self.env.CreateSharedBuffer(count).ok()?;
+            let mut addr = std::ptr::null_mut();
+            buffer.Buffer(&mut addr).ok()?;
+            if addr.is_null() { return None; }
+            let bytes = std::slice::from_raw_parts_mut(addr, count as usize);
+            file.read_exact(bytes).ok()?;
+            self.web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &info).ok()?;
+        }
+        Some(())
     }
 }
 fn main() {
@@ -127,6 +175,10 @@ fn main() {
  let Ok(mut a)=serde_json::from_str::<Value>(r.body()) else{return};
  let op=a["op"].as_str().unwrap_or("").to_owned();
  let inp=input.clone();let qq=q.clone();
+ if op=="frameBuffer" {
+     let _ = qq.send_event(a);
+     return
+ }
  if op=="windowCommand" {
      if let Some(action @ ("minimize" | "maximize" | "fullscreen"))=a["action"].as_str() {
          let _=qq.send_event(json!({"nativeWindow":action}));
@@ -146,9 +198,18 @@ fn main() {
  });
  }else{post(a)}
  }).build(&win).unwrap();
+    let bridge = FrameBridge::new(&view);
+    let cache = base.join("cache");
     ev.run(move |e, _, flow| {
         *flow = ControlFlow::Wait;
         match e {
+            Event::UserEvent(v) if v["op"] == "frameBuffer" => {
+                if let Some(id) = v["serial"].as_u64() {
+                    if bridge.as_ref().and_then(|b| b.post(&cache, &v, id)).is_none() {
+                        let _ = view.evaluate_script(&format!("frameUnavailable({id})"));
+                    }
+                }
+            }
             Event::UserEvent(v) if v["nativeWindow"].is_string() => {
                 match v["nativeWindow"].as_str() {
                     Some("minimize") => win.set_minimized(true),

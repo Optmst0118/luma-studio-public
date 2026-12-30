@@ -48,6 +48,7 @@ function resetCards(a){
   button(s,groups[i][0],keys)
  })
  if(panel===1&&!wholeScope()){
+  rows=a.querySelectorAll('.panel > .row,.styleExtra > .row')
   restoreButton(rows[0],stockGroup?'胶片':'相机风格',()=>{if(stockGroup)return pickStock(0);if(d.preset!=null)update('复位 · 相机风格',clearLook(),true)})
   button(rows[1],'胶片冲印',labKeys)
   button(rows[2],'参考色彩',['ref','match','stats'])
@@ -62,7 +63,7 @@ function resetCards(a){
  }
  if(panel===5)restoreButton(rows[0],'高动态范围',()=>{
   inspectExposure=0;overlay=-1
-  resetBlock('HDR',['strength','compress','headroom','fill','synthetic','hdr'],active().peak>1?{hdr:true,compress:0,fill:0}:{})
+  resetBlock('HDR',['strength','compress','headroom','fill','synthetic','hdr','rawRecovery'],active().linearRaw||active().peak>1?{hdr:true,compress:0,fill:0}:{})
  })
  if(panel===6&&d.masks?.[maskIndex]){
   const m=d.masks[maskIndex]
@@ -83,8 +84,8 @@ function setupLabTools(){
  restoreButton($('labHeading'),'相纸排版',()=>{initPage();layoutPage()})
  restoreButton($('export').querySelector('.row'),'导出参数',()=>{
   if(isBack)return
-  prefs.pro={fmt:'jpg',limit:'0',quality:'95',keepExif:false};gradeIndex=0
-  $('naming').value='smart';$('customTitle').value='';$('capture').checked=true;$('keepExif').checked=false;$('range').value='one';setGrade(0)
+  prefs.pro={fmt:'jpg',limit:'0',quality:'95'};gradeIndex=0
+  $('naming').value='smart';$('customTitle').value='';$('capture').checked=true;$('keepExif').checked=$('keepGPS').checked=true;$('range').value='one';setGrade(0)
  })
 }
 const catalog=PAPER_CATALOG,papers=catalog.map(p=>p.size)
@@ -180,9 +181,9 @@ function makePage(confirmed=false){
  if(busy)return
  job='export';busy=true;count=failed=0;completed=[];$('reopen').hidden=true
  beginReceipt(entries.length);$('submit').disabled=true
- send({op:'export',format:'print',layout:layoutKey,naming:$('naming').value,customTitle:$('customNameRow').hidden?'':$('customTitle').value,capture:$('capture').checked,batch:entries})
+ send({op:'export',format:'print',exif:$('keepExif').checked,gps:$('keepGPS').checked,layout:layoutKey,naming:$('naming').value,customTitle:$('customNameRow').hidden?'':$('customTitle').value,capture:$('capture').checked,batch:entries})
 }
-function sheetRows(){return checked.size?sequence.filter(f=>checked.has(f.id)):sequence}
+function sheetRows(){return room==='output'&&printMode?batch():checked.size?sequence.filter(f=>checked.has(f.id)):sequence}
 function setSheet(on){
  if(contactMode!==on){
   rememberSheet();turnStock(on?1:-1);contactMode=on;sheetIndex=0;restoreSheet()
@@ -200,7 +201,7 @@ function drawContact(canvas,ctx,W,H,m){
  contactPaint.clear();warmSurfaces()
  layoutKey.perPage=n
  txt('sheetRange',(sheetIndex+1)+' / '+pages+' 页')
- txt('labFilm',(checked.size?'已选':'全部')+' · '+items.length+' 帧　/　接触印样')
+ txt('labFilm',(items.length===sequence.length?'全部':'已选')+' · '+items.length+' 帧　/　接触印样')
  txt('ppi','输出含当前调整和已缓存 AI，不启动新的 AI 推理。')
  $('ppi').classList.remove('gold')
  const u=Math.min(W,H),s=canvas.width/W,gap=.012*u,offset=Math.max(gap,m)

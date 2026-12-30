@@ -2,7 +2,8 @@
 const deckKeys=new Set()
 function fanRows(rows,i,fan){
  const sides=[[],[]],used=new Set([id])
- const count=Math.min(rows.length-1,fan?Number($('fanCount').value)||7:2)
+ const depth=Number($('fanCount').value)||7
+ const count=Math.min(rows.length-1,fan?(room==='output'?depth*2:depth):2)
  for(let step=1;i>=0&&step<rows.length&&used.size<=count;step++){
   for(const hand of [1,0]){
    const f=adjacent(rows,i,step*(hand?1:-1))
@@ -83,7 +84,12 @@ function syncWings(){
  const host=$('wingStage'),local=room==='roll',paper=sheetVisible(),fan=room==='output'||room==='print'
  if(!host)return
  const none=!$('showSides').checked||!id||overview||sequence.length<2||paper&&contactMode||(!local&&!paper&&!resetView&&!atRest())
- const bounds=!none&&getBox(viewHost()),main=!none&&focusBox(false,paper)?.box
+ const bounds=!none&&getBox(viewHost())
+ let main=!none&&focusBox(false,paper)?.box
+ if(paper&&main&&$('pageCanvas')._spread?.playState==='running'){
+  const page=$('pageCanvas')
+  main={x:bounds.x+page.offsetLeft,y:bounds.y+page.offsetTop,width:page.offsetWidth,height:page.offsetHeight}
+ }
  deckKeys.clear();warmSurfaces()
  if(!bounds?.width||!main?.width){host.hidden=true;return}
  const rows=local?gridRows:sequence,sides=fanRows(rows,rows.indexOf(active()),fan)
@@ -92,6 +98,10 @@ function syncWings(){
  if(local){
   const rail=getBox($('contactInfo'))
   host.style.clipPath='inset('+Math.max(0,rail.top-bounds.top)+'px 0 '+Math.max(0,bounds.bottom-rail.bottom)+'px 0)'
+ }else if(room==='output'){
+  const l=main.x-bounds.left,t=main.y-bounds.top,r=l+main.width,b=t+main.height
+  const gap=[[l,t],[l,b],[r,b],[r,t],[l,t]].map(([x,y])=>x+'px '+y+'px').join(',')
+  host.style.clipPath='polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,'+gap+')'
  }else host.style.clipPath=''
  sizeLayer(host,bounds);host.classList.toggle('paperWings',paper)
  let need=false
@@ -100,6 +110,7 @@ function syncWings(){
   const free=room==='edit'?Math.min(space,Math.max(24,Math.min(43,bounds.width*.035))):space
   const half=host.children[hand]||document.createElement('div')
   if(!half.parentNode){half.className='fanHalf';host.append(half)}
+  half.style.overflow=room==='output'?'visible':''
   const base=hand?bounds.width-free:0
   sizeLayer(half,{x:base,y:0,width:free,height:bounds.height})
   const frames=free>11?sides[hand]:[],count=frames.length
@@ -118,18 +129,20 @@ function syncWings(){
    paintDeck(n,f,src,sheet,changing,j===0?(fan?2304:1536):1280)
    n._file=f.id
    const t=count===1?0:j/(count-1),a=sheet?sheet.W/sheet.H:ratio
-   const h=Math.min(main.height*(fan?.84:.82),bounds.height*.78,bounds.width*.74/a)*(1-.073*t)
+   const h=Math.min(main.height*(room==='output'?.98:fan?.84:.82),bounds.height*.78,bounds.width*.74/a)*(1-.073*t)
    const w=h*a
-   const open=room==='output'?1.09:1
+   const spread=room==='output',arc=(j+1)/count
    const maxTurn=Math.min(14,Math.atan2(reach*.54,h)*180/Math.PI)
-   const turn=side*(fan?(count===1?.46:.17+.83*t)*maxTurn*open:0)
-   const yaw=side*(fan?8+8*t:room==='edit'?-5:16),pitch=fan?-3:0
+   const turn=side*(spread?arc*(count===1?32:59):fan?(count===1?.46:.17+.83*t)*maxTurn:0)
+   const yaw=side*(spread?4:fan?8+8*t:room==='edit'?-5:16),pitch=fan?-3:0
    const expose=room==='edit'?free-2:Math.min(w*.91,reach*(fan?(count===1?.76:.34+.46*t):.82))
    const lens=Math.max(860,w*2.7),rad=Math.PI/180
    const edge=w*.5*Math.cos(yaw*rad)*Math.cos(turn*rad)/(1+w*.5*Math.abs(Math.sin(yaw*rad))/lens)
    // The card lives beyond the canvas edge. Its projected inner edge is
    // the exposed width, so the travelling picture and the parked one coincide.
-   const x=room==='edit'?(hand?free:0)+side*(edge-expose):(hand?0:free)+side*(expose-edge),y=centerY(main)-bounds.top+(fan?(t-.25)*Math.min(28,h*.055)*open:4)
+   const radius=Math.max(main.width*.38,(bounds.width*.54-w*.5*Math.cos(59*rad))/Math.sin(59*rad)-h*.5)
+   const x=spread?centerX(main)-bounds.left-base+radius*Math.sin(turn*rad):room==='edit'?(hand?free:0)+side*(edge-expose):(hand?0:free)+side*(expose-edge)
+   const y=centerY(main)-bounds.top+(spread?radius*(1-Math.cos(turn*rad))*.54:fan?(t-.25)*Math.min(28,h*.055):4)
    const tilt='perspective('+lens+'px) rotateZ('+turn+'deg) rotateY('+yaw+'deg) rotateX('+pitch+'deg)'
    n._side=side;n._exposure=expose
    const previous=n._deck
@@ -143,7 +156,7 @@ function syncWings(){
     }else if(!reduced()&&(fresh||changing||n._count!==count||flight?.type==='swap')&&from){
      const prior=n._sweep&&n._sweep.playState==='running'?getComputedStyle(n).transform:from
      n._sweep?.cancel()
-     n._sweep=n.animate([{transform:prior,opacity:fresh?0:1},{transform:target,opacity:1}],{duration:(fresh?465:520)*motionFactor(),delay:Math.min(74,17*j)*motionFactor(),fill:'backwards',easing:'cubic-bezier(.24,.76,.19,1)'})
+     n._sweep=n.animate([{transform:prior,opacity:fresh?0:1},{transform:target,opacity:1}],{duration:(spread?640:fresh?465:520)*motionFactor(),delay:Math.min(120,19*j)*motionFactor(),fill:'backwards',easing:'cubic-bezier(.24,.76,.19,1)'})
     }
     n.style.transform=target;n._target=target;n._count=count
    }

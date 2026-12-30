@@ -9,11 +9,10 @@ model='orcarouter/Qwen3.8-27B-Uncensored:q3_K_M'
 
 def capture(f):
  try:
-  with Image.open(f) as im:
-   e=im.getexif()
-   raw=e.get_ifd(34665).get(36867) or e.get(36867)
-   if not raw and im.format=='TIFF':raw=e.get(306)
-   return datetime.datetime.strptime(str(raw).strip('\0 '),'%Y:%m:%d %H:%M:%S')
+  import capturemeta
+  root,ex,_=capturemeta.fields(f)
+  raw=ex.get(36867) or ex.get(36868) or root.get(306)
+  return datetime.datetime.strptime(str(raw).strip('\0 '),'%Y:%m:%d %H:%M:%S')
  except Exception:return None
 
 def clean(s):

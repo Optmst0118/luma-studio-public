@@ -62,16 +62,26 @@ def faces(rgb):
   matte[t:b,l:r]=np.maximum(matte[t:b,l:r],z)
  return cv2.resize(matte,(w,h))
 
+source_sizes={}
+source_reader=None
+
+def detection_frame(f,key):
+ from photo import decode,small,convert,P3,SRGB
+ if source_reader is not None:frame=source_reader(f,key)
+ else:
+  a=decode(f);source_sizes[key]=a.shape[1],a.shape[0];frame=small(a,1440)
+ return cv2.convertScaleAbs(convert(frame,P3,SRGB.tobytes()),alpha=1/257)
+
 @functools.lru_cache(12)
 def semantic(f,key,mode):
- from photo import CACHE,thumb
- def dest(k):return CACHE/(key+'-matte2-'+k+'.png')
+ from photo import CACHE
+ def dest(k):return CACHE/(key+'-aligned4-'+k+'.png')
  with _guard:
   path=dest(mode)
-  if path.is_file():
+  if path.is_file() and key in source_sizes:
    arr=cv2.imdecode(np.fromfile(path,dtype='uint8'),0)
    if arr is not None:return arr
-  rgb=np.ascontiguousarray(thumb(f)[:,:,:3])
+  rgb=detection_frame(f,key)
   maps={'face':faces(rgb)} if mode=='face' else subjects(rgb)
   result=None
   for k,p in maps.items():
@@ -90,26 +100,46 @@ def soft_blur(a,sigma):
  b=cv2.resize(a,(max(1,w//step),max(1,h//step)),interpolation=cv2.INTER_AREA)
  return cv2.resize(cv2.GaussianBlur(b,(0,0),sigma/step),(w,h))
 
+_retouch=threading.local()
 def retouch(a,z,m,patch):
  low=m.get('skinLow',0)*.01;high=m.get('skinHigh',0)*.01
  if not low and not high:return
  h,w=z.shape;span=min(patch[:2]) if patch else min(w,h)
+ sigma=min(60,max(1.3,span*.0038))
+ # Cache only immutable copies of the input. Check changes from upstream
+ # edits even if the mask itself is the same object.
+ entry=getattr(_retouch,'last',None)
+ if entry and entry[0] is z and entry[1]==sigma and np.array_equal(a[entry[7]],entry[3]):
+  _,_,region,_,dst,lo,hi,_=entry
+  a[region]=cv2.addWeighted(cv2.scaleAdd(lo,low,dst),1,hi,high,0,dtype=cv2.CV_16U)
+  return
  x,y,bw,bh=cv2.boundingRect(np.uint8(z>.002))
  if bw==0:return
- sigma=min(60,max(1.3,span*.0038));pad=int(sigma*4+10)
+ step=max(1,int(sigma/2.5))*max(1,int(sigma*2.7/2.5))
+ pad=math.ceil(12*sigma+8)
  x1,x2=max(0,x-pad),min(w,x+bw+pad)
- for j in range(y,y+bh,224):
-  top=max(0,j-pad);bottom=min(h,j+224+pad);sl=slice(j-top,min(j+224,y+bh)-top)
-  p=a[top:bottom,x1:x2].astype('float32')
+ rows=max(224,1500000//(x2-x1))
+ prior=None
+ for j in range(y,y+bh,rows):
+  end=min(j+rows,y+bh)
+  top=max(0,((j-pad)//step)*step);bottom=min(h,end+pad)
+  region=np.s_[top:bottom,x1:x2]
+  p=a[region].astype('float32')
+  if prior is not None:p[:j-top]=prior[-(j-top):]
+  if end<y+bh:prior=p[max(0,end-top-pad-step):end-top].copy()
   base=soft_blur(p,sigma)
-  # Smooth blotchy low frequencies without spilling across strong contours.
+  sl=np.s_[j-top:end-top,x-x1:x+bw-x1]
   smooth=soft_blur(base,sigma*2.7)[sl]
-  hf=p[sl]-base[sl]
   diff=smooth-base[sl]
-  weight=np.exp(-np.mean(diff**2,axis=2)/64000000)[:,:,None]
-  dst=a[j:min(j+224,y+bh),x1:x2]
-  alpha=z[j:min(j+224,y+bh),x1:x2,None]
-  dst[:]=np.clip(p[sl]+alpha*(low*diff*weight+high*hf)+.5,0,65535)
+  weight=np.exp(cv2.transform(diff*diff,np.full((1,3),-1/192000000,np.float32)))
+  alpha=z[j:end,x:x+bw,None]
+  lo=diff*(weight[:,:,None]*alpha)
+  hi=(p[sl]-base[sl])*alpha
+  dst=np.ascontiguousarray(p[sl])
+  target=np.s_[j:end,x:x+bw]
+  if j==y and end==y+bh and p.size<=3600000 and w*h<=5000000:
+   _retouch.last=z,sigma,target,a[region].copy(),dst,lo,hi,region
+  a[target]=cv2.addWeighted(cv2.scaleAdd(lo,low,dst),1,hi,high,0,dtype=cv2.CV_16U)
 
 @functools.lru_cache(8)
 def raw_paint(width,height,strokes):

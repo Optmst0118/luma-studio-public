@@ -244,7 +244,7 @@ class RibbonSurface{
    const k=i*12,z=d[k+2],f=1/(1-z/this.lens)
    return [ox+(d[k]-ox)*f-x,oy+(d[k+1]-oy)*f-y,z]
   }
-  for(const {base,n,pick} of this.picks){
+  for(const {base,n,pick} of this.picks||[]){
    for(let i=0;i<n;i++){
     const k=base+i*stride
     const a=point(k),b=point(k+stride)
@@ -252,7 +252,7 @@ class RibbonSurface{
     const c=point(k+stride+this.grid),e=point(k+this.grid)
     const s=[a[0]*b[1]-b[0]*a[1],b[0]*c[1]-c[0]*b[1],c[0]*e[1]-e[0]*c[1],e[0]*a[1]-a[0]*e[1]]
     const z=a[2]+b[2]+c[2]+e[2]
-    if(z>best&&(Math.min(...s)>=0||Math.max(...s)<=0)){best=z;hit=pick}
+    if(z>best&&Math.abs(s[0]+s[1]+s[2]+s[3])>.001&&(Math.min(...s)>=0||Math.max(...s)<=0)){best=z;hit=pick}
    }
   }
   return hit
@@ -274,10 +274,11 @@ function attachRibbon(c){
   return [e.clientX-b.left,e.clientY-b.top]
  }
  well.onpointermove=e=>{
-  if(!c.mesh||c.closing)return
+  if(!c.mesh||c.closing||albumLanding?.coil===c)return
   const [x,y]=pointer(e),p=c.pointer
   p.px=x;p.py=y;p.target=reduced()?0:1
   const b=surface.hit(x,y)
+  if(c.wheel&&Math.hypot(x-c.wheel.x,y-c.wheel.y)>12)c.wheel=null
   c.hot=b?.dataset.n;well.style.cursor=b?'pointer':''
   well.title=b?.title||''
   drawRibbon(c)
@@ -302,17 +303,22 @@ function paintRibbon(c,t){
  const {mesh:g,well,track,step,cols,height:h,pitch,lines,topInset,rows,pointer:p}=c
  const W=well.clientWidth,H=well.clientHeight
  if(!W||!H||!cols){if(c.foldDone)c.foldDone();return}
- const left=(W-cols*step)/2,scroll=well.scrollTop,L=cols
+ const left=getBox(track).x-getBox(well).x,scroll=well.scrollTop,L=cols
  const first=Math.max(0,Math.floor((scroll-topInset)/pitch)-1)
  const last=Math.min(lines,Math.ceil((scroll+H*1.76-topInset)/pitch)+1)
  const low=first*L,high=Math.min(last*L,c.r.count||1)
  const dt=Math.min(64,t-(c.lastTime||t-17));c.lastTime=t
+ if(c.goal!==c.shift&&!c.closing){
+  const delta=c.goal-c.shift
+  c.shift+=reduced()||Math.abs(delta)<.002?delta:delta*(1-Math.exp(-dt/71))
+  fillCoil(c)
+ }
  const lerp=1-Math.exp(-dt/79)
  if(!p.depth){p.x=p.px;p.y=p.py}
  p.x+=(p.px-p.x)*lerp;p.y+=(p.py-p.y)*lerp;p.depth+=(p.target-p.depth)*lerp
  if(c.opening){
   c.elapsed=(c.elapsed||0)+dt
-  c.progress=reduced()?1:ribbonEase((c.elapsed-205*motionFactor())/(Math.min(1360,640+112*(last-first))*motionFactor()))
+  c.progress=reduced()?1:ribbonEase((c.elapsed-(c.rail?0:415)*motionFactor())/(Math.min(1360,640+112*(last-first))*motionFactor()))
   if(c.progress>=1)c.opening=false
  }
  if(c.closing){
@@ -324,12 +330,12 @@ function paintRibbon(c,t){
    return
   }
  }
- const pull=(high-low)*(1-c.progress)
+ const pull=(high-low)*(1-c.progress),wound=pull+c.shift
  if(c.core){
   c.core.style.top=Math.max(topInset,scroll+12)+'px'
-  c.core.style.setProperty('--spin',(-pull*12)+'px')
+  c.core.style.setProperty('--spin',(-wound*12)+'px')
   const band=c.core.querySelector('.wrapper')
-  if(band)band.style.backgroundPositionX=100*(.5+.5*Math.cos(pull*.76))+'%'
+  if(band)band.style.backgroundPositionX=100*(.5+.5*Math.cos(wound*.76))+'%'
  }
  const cursor=Math.min(1,p.depth),opening=c.progress<1
  viewSize()
@@ -412,21 +418,27 @@ function paintRibbon(c,t){
   z+=h*.46*tip*tip;dz+=h*.3*tip;bow+=h*.11*tip
   return [x,y,z,dx,dy,dz,bow,u*9,lum]
  }
- for(let tag=low;tag<high;tag++){
-  const pathS=tag-pull
+ const begin=Math.floor(low+c.shift),end=Math.ceil(high+c.shift)
+ for(let tag=begin;tag<end;tag++){
+  const pathS=tag-wound
   if(pathS+1<=low)continue
   const row=Math.floor(tag/L),j=tag%L
-  const b=rows.get(row)?.children[j],im=b?.firstElementChild
-  const slot=g.layer(im,String(row*cols+j+1).padStart(3,'0'),step*.956/(h*.734))
+  const b=tag>=0&&tag<c.r.count?rows.get(row)?.children[j]:null,im=b?.firstElementChild
+  const slot=!b?-1:g.layer(im,String(tag+1).padStart(3,'0'),step*.956/(h*.734))
   const hot=b&&(b===document.activeElement||c.hot===b.dataset.n)
-  g.run(opening||j>=cols-2||j<2?48:26,a=>{
-   const args=pointOnFilm(Math.max(low,pathS+a))
+  g.run(opening||pathS%L>=cols-2||pathS%L<2?48:26,a=>{
+   const args=pointOnFilm(cap(pathS+a,low,high))
+   args[7]=(tag+a)*9
    if(hot)args[8]=Math.max(.35,args[8]+.35)
    return args
   },slot,tag,b)
  }
  g.flush()
- if(opening||c.closing||Math.abs(p.depth-p.target)>.002||p.target&&(Math.abs(p.x-p.px)+Math.abs(p.y-p.py)>.1))drawRibbon(c)
+ if(c.wheel&&p.target){
+  const b=g.hit(p.px,p.py)
+  if(c.hot!==b?.dataset.n){c.hot=b?.dataset.n;well.title=b?.title||'';drawRibbon(c)}
+ }
+ if(c.shift!==c.goal||opening||c.closing||Math.abs(p.depth-p.target)>.002||p.target&&(Math.abs(p.x-p.px)+Math.abs(p.y-p.py)>.1))drawRibbon(c)
 }
 
 // Horizontal shelf projection. One context, one depth buffer across the visible rolls.

@@ -100,7 +100,7 @@ function loadAlbum(r,startKey='',anchor=null){
  if(r.count===0)return chooseAlbumSource(false,r.name)
  const begin=()=>{
   const shell=coil?.core||anchor?.closest('.railThumb')?.querySelector('.cartridge')||r.card.querySelector('.albumSleeve')
-  albumLanding=anchor?.closest('.railThumb')?{local:true}:{frame:getBox(anchor||r.card.querySelector('.coverPrint')),shell:getBox(shell)}
+  albumLanding=coil&&anchor?.closest('.coilRow')?{coil,anchor}:anchor?.closest('.railThumb')?{local:true}:{frame:getBox(anchor||r.card.querySelector('.coverPrint')),shell:getBox(shell)}
   shelfPick=startKey
  }
  if(r.temp||loadedAlbum()===r&&r.count===sequence.length&&!resumeAlbum){
@@ -109,6 +109,8 @@ function loadAlbum(r,startKey='',anchor=null){
  loadDirectory(r.path,begin)
 }
 function showFrames(reuse=false){
+ if(coil&&albumLanding?.coil===coil)return editCoilFrame(coil,albumLanding.anchor)
+ coilBookmark=null
  if(coil)dissolveCoil()
  overview=false;resumeAlbum=false;albumActions()
  if(room!=='roll')goRoom('roll')
@@ -220,9 +222,9 @@ function windFrames(card,rewind,starts,origin){
 }
 function moveStrip(next){
  if(reduced()||overview||!id||room===next)return
+ if(room!=='roll'&&next!=='roll')return
  if(windFilmRoute(next))return
  const forward=room==='roll'
- if(!forward&&next!=='roll'){spoolStart(next);return}
  const contact=forward?visibleFrames('grid'):null,gate=forward?getBox($('rollGlyph')):null
  const interrupted=reelTravel?getBox(reelTravel):null
  stopFilmMotion();spoolStart(next,interrupted)

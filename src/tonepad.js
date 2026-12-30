@@ -6,41 +6,15 @@ const padChoices=[
  ['lush','浓郁','#6eae9d'],['pearl','珍珠','#d4c9e8'],['cinema','电影','#739fa9'],['mono','银盐','#999999']
 ]
 const padTextures=[['standard','标准'],['skin','柔肤'],['glow','光晕'],['film','胶片']]
-let padPage=stored('palette.tab',false),padSerial=0,padOpen=stored('palette.open',true),padGesture=null
-const padShared=()=>panel===1&&wholeScope()
-const padActive=()=>padShared()?currentStyle()?.params?.palette:d.palette
+let padSerial=0,padGesture=null
+const padActive=()=>d.palette
 const padValue=()=>({style:'neutral',tone:0,color:0,strength:80,texture:'standard',depth:60,grain:false,...padActive()})
-function padSelect(on,stock){
- padPage=on;storeLocal('palette.tab',on)
- if(!on){stockGroup=stock;storeLocal('stockTab',stock)}
- showPanel();$('inspector').scrollTop=0;glide($('tonePad')||$('filmRack')||document.querySelector('.styleChoices'))
-}
-function padRoll(spec){
- const base=currentStyle()
- if(!base&&!spec)return null
- const look=base?copy(base):{name:'调色板',index:0,filmGroup:false,base:{},params:{},mix:100,tune:{}}
- for(const ref of [look.params,look.base]){
-  if(spec)ref.palette=spec
-  else delete ref.palette
- }
- return Object.keys(look.params).length?look:null
-}
 function padWrite(spec,title,gesture=false){
- if(styleSaving||!padShared()&&refuseEdit())return
- if(padShared()){
-  const look=padRoll(spec)
-  styleDraft={folder:frameFolder(active()),look}
-  updateStyleButtons()
-  if(!gesture){settleStyle();refreshPad()}
- }else{
-  if(!gesture){
-   if(spec)update(title,{palette:spec})
-   else resetBlock('调色板',['palette'])
-   scheduleStripLooks(80);return
-  }
-  d={...d,palette:spec}
- }
- if(gesture){refreshPad();scheduleQuick()}
+ if(styleSaving||refuseEdit())return
+ if(gesture){d={...d,palette:spec};refreshPad();scheduleQuick();return}
+ if(spec)update(title,{palette:spec})
+ else resetBlock('调色板',['palette'])
+ scheduleStripLooks(80)
 }
 function padChoose(key,value){
  let v=padValue()
@@ -54,21 +28,19 @@ function padChoose(key,value){
  padWrite(v,key==='style'?'摄影风格':'照片质感')
 }
 function padStart(){
- if(!id||styleSaving||!padShared()&&refuseEdit())return false
- if(!padGesture)padGesture={key:id,old:copy(d),look:styleDraft?copy(styleDraft):null,roll:padShared()}
+ if(!id||styleSaving||refuseEdit())return false
+ if(!padGesture)padGesture={key:id,old:copy(d)}
  return true
 }
 function endPad(cancel=false){
  const p=padGesture;padGesture=null
  if(!p||id!==p.key)return
  if(cancel){
-  if(p.roll)styleDraft=p.look
-  else d=p.old
+  d=p.old
   cancelAnimationFrame(pendingFast);pendingFast=null;clearTimeout(qualityTimer)
   refreshPad();render();updateStyleButtons();return
  }
- if(p.roll)settleStyle()
- else{finishDrag('调色板',p.old);scheduleStripLooks(80)}
+ finishDrag('调色板',p.old);scheduleStripLooks(80)
 }
 function padProofs(){
  const host=$('tonePad'),record=active()
@@ -132,25 +104,19 @@ function refreshPad(){
    row.scrollTo({left:btn.offsetLeft-(row.clientWidth-btn.offsetWidth)/2,behavior:reduced()?'instant':'smooth'})
  }
 }
-function createPad(a,basic){
+function createPad(a){
  const host=el('section','')
  host.id='tonePad';host.className='tonePad'
  const thumb=active().thumb?'/'+id+'-hd.jpg':''
  const intensity=(key,label)=>'<label class="padRange '+(key==='depth'?'padDepth':'')+'"><span>'+label+'</span><input id="pad_'+key+'" data-level="'+key+'" type="range" min="0" max="100" step="1" aria-label="'+label+'"><output data-value="'+key+'"></output></label>'
- host.innerHTML='<div class="row padHead"><button class="padToggle" aria-expanded="true">'+ic('palette')+'<b>调色板</b>'+(basic?ic('chevron-down'):'')+'</button><span class="sceneColors" title="原片代表色"></span><button class="autoStyle" title="一键调色">'+ic('sparkles')+'一键调色</button></div>'+
+ host.innerHTML='<div class="row padHead"><button class="padToggle" aria-expanded="true">'+ic('palette')+'<b>调色板</b>'+'</button><span class="sceneColors" title="原片代表色"></span><button class="autoStyle" title="一键调色">'+ic('sparkles')+'一键调色</button></div>'+
  '<div class="padTools"><div class="padLooks">'+padChoices.map(([key,name,color])=>'<button data-look="'+key+'" style="--wash:'+color+'" title="'+name+'"><img alt="" draggable="false" '+(thumb?'src="'+thumb+'"':'')+'><span>'+name+'</span></button>').join('')+'</div>'+
  '<div class="padNumbers"><span>色调</span><output data-value="tone"></output><i></i><span>颜色</span><output data-value="color"></output></div>'+
  '<div tabindex="0" role="group" class="padField" title="左右调整颜色，上下调整色调"><div class="padPlot"><i></i></div></div>'+
  intensity('strength','强度')+'<div class="padTextures">'+padTextures.map(([key,label])=>'<button data-texture="'+key+'">'+label+'</button>').join('')+'<button class="silver" aria-label="颗粒" title="颗粒"><i></i></button></div>'+intensity('depth','质感')+'</div>'
- if(basic)a.querySelector('.quickTone').after(host)
- else a.querySelector('.styleFamily').after(host)
- const toggle=host.querySelector('.padToggle'),tools=host.querySelector('.padTools')
- const collapse=()=>{
-  tools.hidden=basic&&!padOpen;toggle.setAttribute('aria-expanded',String(!tools.hidden))
-  if(!tools.hidden)padProofs()
- }
- if(basic)toggle.onclick=()=>{padOpen=!padOpen;storeLocal('palette.open',padOpen);collapse();if(padOpen)refreshPad()}
- else{toggle.tabIndex=-1;toggle.style.pointerEvents='none'}
+ a.append(host)
+ const toggle=host.querySelector('.padToggle')
+ toggle.tabIndex=-1;toggle.style.pointerEvents='none'
  host.querySelector('.autoStyle').onclick=()=>padChoose('style','auto')
  restoreButton(host.querySelector('.padHead'),'调色板',()=>padWrite(null,'调色板'))
  for(const n of host.querySelectorAll('[data-look]'))n.onclick=()=>padChoose('style',n.dataset.look)
@@ -188,6 +154,6 @@ function createPad(a,basic){
   if(step){e.preventDefault();e.stopPropagation();if(padStart())write(padValue().tone+step[0],padValue().color+step[1],true)}
  }
  plane.onkeyup=plane.onblur=()=>endPad()
- collapse();refreshPad()
+ padProofs();refreshPad()
 }
 

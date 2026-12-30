@@ -1,9 +1,10 @@
 // An exposure has one visible frame, two independent edit records and two archive sources.
 let sequence=[],mateById=new Map(),pairPrefById=new Map(stored('jpgSources',[]).map(k=>[k,'jpg']))
 const rawTypes=new Set('arw dng nef cr2 cr3 raf orf rw2 pef srw nrw crw srf sr2 rwl 3fr fff iiq mos mrw kdc dcr mef x3f erf'.split(' '))
-function sourcePairs(items){
+const isNegative=f=>rawTypes.has(f?.name?.split('.').pop().toLowerCase())
+function sourcePairs(items,merge=$('pairRaw').checked){
  const pairs=new Map(),slots=new Map()
- if($('pairRaw').checked&&!isBack)for(const item of items){
+ if(merge&&!isBack)for(const item of items){
   const pos=item.name.lastIndexOf('.'),ext=item.name.slice(pos+1).toLowerCase()
   if(pos<=0||!rawTypes.has(ext)&&!['jpg','jpeg','jpe','jfif'].includes(ext))continue
   const key=frameFolder(item)+'\\'+item.name.slice(0,pos).toLowerCase()
@@ -69,15 +70,20 @@ function pairChoice(f){
   button.title=item.name;button.setAttribute('aria-pressed',String(item===f))
  }
 }
+function editorPair(){
+ if($('pairRaw').checked)return mateById.get(id)
+ return sourcePairs(files,true).get(id)
+}
 function pickVariant(variant){
- const slot=mateById.get(id)
- if(!slot||slot[variant]===active()||busy||scanning)return
+ const slot=editorPair()
+ if(!slot||slot[variant]===active()||busy||scanning||styleSaving)return
+ if(styleDraft)return leaveStyle(()=>pickVariant(variant))
  endFlight();flush()
  pairPrefById.delete(slot.raw.id)
  if(variant==='jpg')pairPrefById.set(slot.raw.id,variant)
  storeLocal('jpgSources',[...pairPrefById.keys()].slice(-1024))
  const next=slot[variant]
- tiles();openFile(next);showFilmFrame('grid')
+ tiles();openFile(next);showFilmFrame(room==='roll'?'grid':'strip')
 }
 function setPairMode(merge){
  $('pairRaw').checked=$('pairPref').checked=merge

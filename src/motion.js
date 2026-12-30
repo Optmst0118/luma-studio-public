@@ -19,7 +19,7 @@ function p3Surface({bytes,W,H}){
 }
 function refreshPrintSource(){
  if(!sampleBuffer||!refreshProof||!(room==='print'||printMode))return
- if(printSource!==id){loadNote(id);printSource=id;reelSource=null;$('customTitle').value='';$('range').value='one'}
+ if(printSource!==id){loadNote(id);printSource=id;reelSource=null;$('customTitle').value=''}
  pageSource=proofSource();refreshProof=false;layoutPage()
  if(printMode)summary()
  resumeTravel()
@@ -64,7 +64,8 @@ function placePaper(){
  const {W,H,left,top,iw,ih}=viewport
  const px=contactMode?W/2:left+iw/2,py=contactMode?H/2:top+ih/2
  const bound=editBounds()
- const unit=Math.min(bound.width/(2*Math.max(px,W-px)),Math.max(1,r.height-58)/(2*Math.max(py,H-py)))
+ const spread=room==='output'&&!contactMode&&sequence.length>1&&$('showSides').checked
+ const unit=Math.min((spread?Math.min(bound.width,r.width*.55):bound.width)/(2*Math.max(px,W-px)),Math.max(1,r.height-58)/(2*Math.max(py,H-py)))
  sizeLayer(area,r)
  sizeLayer(c,{x:r.width/2-px*unit,y:r.height/2-py*unit,width:W*unit,height:H*unit})
 }
@@ -321,7 +322,7 @@ function openFlight(f){
 }
 const furniture={
  roll:'#sourceRail,#collection .rollTitle,#collection .bar,#contactInfo>.row,#contactInfo>.wide,#contactInfo>.cutActions',
- edit:'main>.tools,.histbox,#tabs,#subTools,#inspector,.feedback,.approve,.bottom',
+ edit:'main>.tools,.histbox,#tabs,#subTools,#inspector,.feedback,.approve',
  print:'#labHeading,#paperDialog section,#paperDialog>.row:last-child',
  output:'#export>.row,#grades,.gradeInfo,#export .sheet,#dest,#summary'
 }
@@ -384,13 +385,20 @@ function startRoom(next){
  fadeControls()
  const origin=getBox($('workflow').querySelector('.on'))
  const sheet=sheetVisible()&&((room==='print'&&next==='output'&&printMode)||(room==='output'&&next==='print'))
- // The paper canvas survives print ↔ export. Do not recapture or re-fit it.
+ // Resize the same paper about its image centre, independently of the rear cards.
  if(sheet&&sheetVisible()&&!flight){
-  requestAnimationFrame(()=>{placePaper();queueWings();animateFurniture(next,dir,origin,380*motionFactor())})
+  const page=$('pageCanvas'),before=getBox(page)
+  page._spread?.cancel()
+  requestAnimationFrame(()=>{
+   if(room!==next||!sheetVisible())return
+   placePaper();syncWings();animateFurniture(next,dir,origin,380*motionFactor())
+   const after=getBox(page)
+   if(!after.width||!before.width||Math.abs(before.width-after.width)<1)return
+   const start='translate('+(centerX(before)-centerX(after))+'px,'+(centerY(before)-centerY(after))+'px) scale('+before.width/after.width+')'
+   page._spread=page.animate([{transform:start},{transform:'none'}],{duration:540*motionFactor(),easing:routeCurve})
+  })
   return
  }
- const spoolHop=(next==='roll'||room==='roll')&&!flight,rollward=next==='roll'
- const gate0=spoolHop?getBox(rollward?$('takeUp'):$('rollGlyph')):null
  const from=focusBox(true,sheet)
  const existing=flight?.key===id&&!flight.handing?flight.el:null
  const box=liveBox(existing)||from?.box
@@ -413,7 +421,7 @@ function startRoom(next){
   to.node.classList.add('landing')
   if(sheetVisible())showBorder(f,to.box,duration,dir)
   syncWings()
-  const main=spoolHop?gateJourney(layer,box,to.box,!rollward,rollward?getBox($('rollGlyph')):gate0):travelLayer(layer,box,to.box,duration,routeCurve)
+  const main=travelLayer(layer,box,to.box,duration,routeCurve)
   if(!main){endFlight();return}
   main.onfinish=()=>holdForReal(f)
  })

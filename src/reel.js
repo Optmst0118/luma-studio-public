@@ -70,7 +70,7 @@ function flyCassette(from,target,forward,shelf=false){
   if(!to?.width||!from?.width||reduced())return
   const el=document.createElement('span')
   el.className='shuttle';el.setAttribute('aria-hidden','true')
-  dressCassette(el,target.dataset.stock||'blank')
+  dressCassette(el,target.closest('.cartridge')?.dataset.stock||'blank')
   document.body.append(el);reelTravel=el
   const duration=shelf?460:436,delay=shelf?0:forward?287:0
   const pose=(x,y,w,h,angle,twist)=>'translate3d('+x+'px,'+y+'px,0) perspective(550px) rotateY('+angle+'deg) rotateZ('+twist+'deg) scale('+w/50+','+h/100+') translate(-50%,-50%)'

@@ -93,9 +93,50 @@ function refreshSurface(){
 }
 const surfacePart=8*1024*1024
 let previewTransfer=null,baseTransfer=null
+let frameSerial=0,bridgeEnabled=!!window.chrome?.webview?.releaseBuffer
+const inFlightFrames=new Map()
+function frameUnavailable(i){
+ const request=inFlightFrames.get(i)
+ if(!request)return
+ inFlightFrames.delete(i);clearTimeout(request.timer);request.resolve(null)
+}
+if(bridgeEnabled)window.chrome.webview.addEventListener('sharedbufferreceived',event=>{
+ const i=event.additionalData?.luma,request=inFlightFrames.get(i)
+ const buf=event.getBuffer()
+ try{
+  if(!request)return
+  // The original, inspector and loupe retain this image after presentation.
+  // Keep the JS-owned copy and release the native mapping immediately.
+  if(request.signal?.aborted)request.resolve(null)
+  else if(request.dest){
+   if(request.dest.byteLength===buf.byteLength){
+    request.dest.set(new Uint8Array(buf));request.resolve(request.dest)
+   }else request.resolve(null)
+  }else request.resolve(new Uint8Array(buf).slice().buffer)
+ }finally{
+  window.chrome.webview.releaseBuffer(buf)
+  if(request){inFlightFrames.delete(i);clearTimeout(request.timer)}
+ }
+})
+function nativePixels(name,part,signal,dest){
+ return new Promise(resolve=>{
+  const serial=++frameSerial
+  const timer=setTimeout(()=>{bridgeEnabled=false;frameUnavailable(serial)},600)
+  inFlightFrames.set(serial,{resolve,timer,signal,dest})
+  send({op:'frameBuffer',file:name.split('?')[0],serial,part})
+ })
+}
 async function readFrame(name,width,height,signal){
  const bytes=width*height*8
- const get=async suffix=>(await fetch('/'+name+suffix,{signal,cache:'no-store'})).arrayBuffer()
+ const get=async (suffix,part=0,dest=null)=>{
+  if(bridgeEnabled&&!name.includes('-proof')&&!name.includes('-plain')){
+   signal?.throwIfAborted()
+   const chunk=await nativePixels(name,part,signal,dest)
+   signal?.throwIfAborted()
+   if(chunk)return chunk
+  }
+  return (await fetch('/'+name+suffix,{signal,cache:'no-store'})).arrayBuffer()
+ }
  if(bytes<=surfacePart){
   const buf=await get('')
   if(buf.byteLength!==bytes)throw Error('Incomplete preview')
@@ -106,7 +147,9 @@ async function readFrame(name,width,height,signal){
  const part=async()=>{
   while(next*surfacePart<bytes){
    const i=next++,offset=i*surfacePart
-   const buf=await get(sep+'part='+i)
+   const dest=dst.subarray(offset,offset+surfacePart)
+   const buf=await get(sep+'part='+i,i,dest)
+   if(buf===dest)continue
    if(buf.byteLength!==Math.min(surfacePart,bytes-offset))throw Error('Incomplete preview part')
    dst.set(new Uint8Array(buf),offset)
   }

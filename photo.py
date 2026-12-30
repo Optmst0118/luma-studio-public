@@ -144,15 +144,21 @@ def unpack(f,image,depth=0,prim=12):
   temp=CACHE/(ident(f)+'-'+str(os.getpid())+'-'+str(threading.get_ident())+'.npy')
   np.save(temp,g);os.replace(temp,CACHE/(ident(f)+'-pq.npy'))
  return a
+def read_negative(f,k):
+ import rawdev,rawpy
+ try:return rawdev.read(f,k)
+ except (rawpy.LibRawError,NotImplementedError) as err:
+  # Retain support for camera formats handled only by the external converter.
+  p=rawfile(f)
+  if not p.exists():raise err
+  return vipsread(p)
+
 def decode(f):
  ext=f.suffix.lower()[1:]
  if ext in RAW:
-  try:
-   p=rawfile(f)
-   if p.exists():return vipsread(p)
-  except Exception:pass
-  import rawpy
-  with rawpy.imread(str(f)) as r:return convert(r.postprocess(output_bps=16,use_camera_wb=True,output_color=rawpy.ColorSpace.sRGB),None)
+  import rawdev
+  k=ident(f)
+  return rawdev.preview(read_negative(f,k),k)
  if ext in ['tif','tiff']:
   with tifffile.TiffFile(f) as t:
    page=t.pages[0]
@@ -236,6 +242,20 @@ to_v=np.linalg.solve(v_xyz,p3_xyz).T.astype('float32')
 COLOR_KEYS=frozenset('shHue shChroma mdHue mdChroma hiHue hiChroma colorBalance ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match stats film amount paperEV paperWarm paperContrast negativeEV rollLook'.split())
 def make(d,n):
  params={k:v for k,v in d.items() if k in COLOR_KEYS or k.startswith('hsl')}
+ roll=params.get('rollLook')
+ if roll and roll.get('params') and not any(v for k,v in params.items() if k!='rollLook'):
+  # Roll strength alone is a blend of two bounded LUTs.
+  amt=roll.get('mix',100)*.01
+  if 0<=amt<=1:
+   base=color_table('{}',n)
+   return cv2.addWeighted(base.reshape(-1,3),1-amt,make(roll['params'],n).reshape(-1,3),amt,0).reshape(base.shape)
+ # For a pure film mix the final LUT is affine in amount. Cache its two endpoints.
+ if params.get('film') and params.get('amount') and not any(v for k,v in params.items() if k not in ('film','amount','paperEV','paperContrast','paperWarm','negativeEV')):
+  amount=params.pop('amount')*.01
+  if 0<amount<=1:
+   base=color_table('{}',n);end=color_table(json.dumps({**params,'amount':100},sort_keys=True,separators=(',',':')),n)
+   return base+(end-base)*amount
+  params['amount']=amount*100
  return color_table(json.dumps(params,sort_keys=True,separators=(',',':')),n)
 
 @functools.lru_cache(maxsize=32)
@@ -402,21 +422,7 @@ def metadata(f):
    e=im.getexif();ex=e.get_ifd(34665)
    return '   ·   '.join(str(i) for i in [e.get(272,''),('ISO '+str(ex[34855])) if 34855 in ex else '',('ƒ/'+str(round(float(ex[33437]),1))) if 33437 in ex else ''] if i)
  except Exception:return ''
-def camera_data(f,wide=False):
- # Copy only exposure, lens and capture time. Exclude GPS, device identifiers,
- # Apple maker notes, thumbnails, dimensions and source orientation.
- with Image.open(f) as src:
-  e=src.getexif()
-  if not e:return b''
-  b=Image.Exif()
-  for tag in (271,272,306):
-   if tag in e:b[tag]=e[tag]
-  sub=e.get_ifd(34665)
-  keys=(33434,33437,34855,36867,36868,36880,36881,36882,37377,37378,37379,37380,37383,37385,37386,41989,42035,42036)
-  data={tag:sub[tag] for tag in keys if tag in sub}
-  if not b and not data:return b''
-  b[274]=1;b[305]='Luma';b[34665]={**data,40961:65535 if wide else 1}
-  return b.tobytes()
+from capturemeta import capture_exif as camera_data
 def write(a,p,fmt,quality,exif=b'',date=None):
  if fmt not in ('jpg','p3jpg','spng','spng16','stif','tif','png'):raise ValueError('未知输出格式')
  profile=P3

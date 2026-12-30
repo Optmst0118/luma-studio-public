@@ -21,7 +21,7 @@ function fileCommands(index){
  const prefs=(z,en,k,icon='')=>cmd(z,en,()=>openPreferences(k),true,'',icon)
  const check=(z,en,k)=>cmd(z,en,()=>$(k).click(),free&&!$(k).disabled,'','',$(k).checked)
  const roomCmd=(z,en,k,fn,ok=true,hint='')=>cmd(z,en,fn,ok,hint,'',room===k)
- const texture=(z,en,k)=>cmd(z,en,work(()=>{tab(0);padChoose('texture',k)}),edit,'','',d?.palette?.texture===k)
+ const texture=(z,en,k)=>cmd(z,en,work(()=>{tab(8);padChoose('texture',k)}),edit,'','',d?.palette?.texture===k)
  const selectTool=(z,en,kind)=>cmd(z,en,work(()=>{tab(6);addLayer(kind)}),edit)
  const shelf=(z,en,k)=>cmd(z,en,()=>{
   const go=()=>{
@@ -33,7 +33,7 @@ function fileCommands(index){
  },normal,'Ctrl+'+(['folders','rack','lanes','list'].indexOf(k)+1),'',overview&&!coil&&shelfMode===k)
  const primary=(z,en,n,go,ico)=>cmd(z,en,work(()=>{tab(n);go()}),edit,'',ico)
  const win=action=>()=>send({op:'windowCommand',action})
- const pair=ready&&mateById.get(id)
+ const pair=ready&&(room==='edit'?editorPair():mateById.get(id))
  const marked=!!checked.size,locked=ready&&protectedPhoto()
  switch(index){
  case 0:return [
@@ -61,14 +61,14 @@ function fileCommands(index){
   null,cmd('保存快照','Save snapshot',work(snapshot),edit,'','image'),
   cmd('重置全部调整…','Reset edits…',()=>confirmEdit('重置全部调整','将清除这张照片的调整、蒙版和 AI 设置。','重置',work(resetAll)),edit,'','rotate-ccw')]
  case 2:return [
-  primary('一键调色','Auto style',0,()=>padChoose('style','auto'),'sparkles'),
-  primary('调色板','Palette',0,()=>{padOpen=true;storeLocal('palette.open',true);showPanel();$('tonePad')?.scrollIntoView({block:'nearest'})},'palette'),
+  primary('一键调色','Auto style',8,()=>padChoose('style','auto'),'sparkles'),
+  tool('调色板','Palette',8,'','palette'),
   primary('自动光线','Auto light',0,()=>autoLight(), 'sun'),
   primary('自动白平衡','Auto white balance',0,()=>autoLight(true),'pipette'),
   null,tool('光色','Light & color',0,'','sliders-horizontal'),tool('曲线','Curves',7,'C','spline'),
-  tool('色彩风格','Color styles',1,'','palette'),tool('高动态范围','HDR',5,'H','sun'),
+  tool('色彩风格','Color styles',1,'','palette'),tool('HDR/RAW','HDR/RAW',5,'H','sun'),
   sub('照片质感','Texture',[texture('标准','Standard','standard'),texture('柔肤','Soft skin','skin'),texture('光晕','Glow','glow'),texture('胶片','Film','film')]),
-  null,tool('历史记录','History',4,'','history')]
+  null,tool('流程','Workflow',4,'','list-checks')]
  case 3:return [
   cmd('上一张','Previous photo',()=>step(-1),has&&sequence.length>1,room==='print'?'':'←'),
   cmd('下一张','Next photo',()=>step(1),has&&sequence.length>1,room==='print'?'':'→'),
@@ -79,7 +79,7 @@ function fileCommands(index){
   cmd('向右旋转','Rotate right',work(()=>rotate(1)),edit,'','rotate-cw'),
   cmd('水平翻转','Flip horizontally',work(()=>update('水平翻转',{flip:!d.flip})),edit,'','flip-horizontal'),
   null,cmd('合并 JPG 和 RAW','Pair JPG and RAW',()=>setPairMode(!$('pairRaw').checked),normal,'','',$('pairRaw').checked),
-  sub('切换原片','Source file',['raw','jpg'].map(k=>cmd(k.toUpperCase(),k.toUpperCase(),()=>pickVariant(k),has&&roll&&!!pair,'','',!!pair&&pair[k]===active())))]
+  sub('切换原片','Source file',['raw','jpg'].map(k=>cmd(k.toUpperCase(),k.toUpperCase(),()=>pickVariant(k),has&&(roll||room==='edit')&&!!pair,'','',!!pair&&pair[k]===active())))]
  case 4:return [
   prefs('通用','General','general','settings'),prefs('显示与性能','Display & performance','preview','monitor'),
   prefs('文件与导出','Files & export','storage','folder-output'),prefs('胶片库','Film library','film','film'),prefs('AI 服务','AI services','cloud','cloud'),

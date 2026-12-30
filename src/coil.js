@@ -1,14 +1,15 @@
 // A single open roll is a temporary projection of its shelf. The shelf remains mounted.
-let coil=null
-function coilFocus(r,anchor,at=0){
+let coil=null,coilBookmark=null
+function coilFocus(r,anchor,at=0,restore=null){
  if(pendingCoil){pendingCoil.stopped=true;pendingCoil.node.remove();pendingCoil=null}
  if(r.unavailable||r.count===0)return selectAlbum(r,anchor)
  if(coil)closeCoil(true)
+ stopFilmMotion()
  const node=el('section','<div class="coilTitle"><button aria-label="收卷" title="收卷 · Esc">'+ic('arrow-left')+'</button><b translate=no></b><small></small></div><div class="coilWell" tabindex=0><div class="coilTrack"><div class="coilReel"></div></div></div>')
  node.className='coilScene';node.setAttribute('role','region');node.setAttribute('aria-label',r.name)
  const well=node.lastElementChild,track=well.firstElementChild,core=track.firstElementChild
- const origin=anchor||r.card,source=getBox(origin.closest('.albumUnit,.railThumb')?.querySelector('.cartridge')||origin)
- const home=$('albumPage'),entry=coil={node,r,well,track,core,at,focus:origin,rail:!!origin.closest('.railThumb'),top:$('albumList').scrollTop,scroll:r.lane?.scrollLeft||0,cache:new Map(),rows:new Map(),first:true}
+ const origin=anchor||r.card,sleeve=origin.closest('.albumUnit,.railThumb')?.querySelector('.cartridge')||origin,source=getBox(sleeve.querySelector('.canister')||sleeve)
+ const home=$('albumPage'),entry=coil={node,r,well,track,core,at,focus:origin,rail:!!origin.closest('.railThumb'),top:$('albumList').scrollTop,scroll:r.lane?.scrollLeft||0,cache:restore?.generation===albumGeneration?restore.cache:new Map(),rows:new Map(),first:!restore,shift:0,goal:0,restore}
  node.querySelector('b').textContent=r.name
  node.querySelector('button').onclick=()=>closeCoil()
  dressCassette(core,reelKey(r))
@@ -26,7 +27,13 @@ function coilFocus(r,anchor,at=0){
  }
  entry.observer=new ResizeObserver(()=>layoutCoil(entry))
  entry.observer.observe(well)
- well.onscroll=()=>{if(!entry.raf)entry.raf=requestAnimationFrame(()=>{entry.raf=0;fillCoil(entry);drawRibbon(entry)})}
+ well.onscroll=()=>{
+  if(entry.mesh&&entry.shift&&!entry.restore&&!entry.opening){
+   const below=Math.ceil(Math.max(0,well.scrollTop-entry.topInset)/entry.pitch)*entry.cols
+   const goal=cap(entry.goal,-below,Math.max(0,entry.r.count-1-below))
+   if(entry.goal!==goal){entry.shift=entry.goal=goal;entry.wheel=null}
+  }
+  if(!entry.raf)entry.raf=requestAnimationFrame(()=>{entry.raf=0;fillCoil(entry);drawRibbon(entry)})}
  well.onpointermove=e=>{
   const line=e.target.closest('.coilRow')
   if(entry.hover!==line){entry.hover?.style.removeProperty('transform');entry.hover=line}
@@ -37,7 +44,7 @@ function coilFocus(r,anchor,at=0){
  }
  well.onpointerleave=()=>entry.hover?.style.removeProperty('transform')
  well.onkeydown=e=>{
-  const i=Number(e.target.closest('[data-n]')?.dataset.n??at)
+  const i=Number(e.target.closest('[data-n]')?.dataset.n??entry.at)
   if(!entry.r.count)return
   const {cols,lines,pitch,topInset}=entry,row=Math.floor(i/cols)
   const col=row%2?cols-1-i%cols:i%cols
@@ -46,12 +53,19 @@ function coilFocus(r,anchor,at=0){
   e.preventDefault()
   const y=cap(row+(dy||0),0,lines-1),x=cap(col+(dx||0),0,cols-1)
   const n=e.key==='Home'?0:e.key==='End'?entry.r.count-1:Math.min(entry.r.count-1,y*cols+(y%2?cols-1-x:x))
+  entry.shift=entry.goal=0;entry.at=n;drawRibbon(entry)
   const top=topInset+Math.floor(n/cols)*pitch
   if(top<well.scrollTop||top+entry.height>well.scrollTop+well.clientHeight)
    well.scrollTop=top-well.clientHeight/2+pitch/2
   fillCoil(entry);entry.track.querySelector('[data-n="'+n+'"]')?.focus({preventScroll:true})
  }
- attachRibbon(entry);layoutCoil(entry);well.focus({preventScroll:true})
+ attachRibbon(entry)
+ if(entry.mesh){
+  if(restore){entry.opening=false;entry.progress=1}
+  well.addEventListener('wheel',e=>windUnderCursor(entry,e),{passive:false})
+ }
+ layoutCoil(entry);well.focus({preventScroll:true})
+ if(restore)return
  if(!reduced()){
   if(!entry.rail)flyCassette(source,core,true,true)
   else animateCut(core,[{opacity:0},{opacity:1}],220)
@@ -61,6 +75,7 @@ function coilFocus(r,anchor,at=0){
 function layoutCoil(c=coil){
  if(!c||coil!==c||c.closing)return
  const {r,well,track}=c,n=r.count||1
+ if(!well.clientWidth)return
  const width=Math.max(136,well.clientWidth-(c.mesh?Math.min(228,well.clientWidth*.27):128))
  const cols=Math.max(1,Math.min(n,Math.floor(width/Math.max(104,+$('rollScale').value*.66))))
  const step=Math.min(232,width/cols),height=Math.round(step*.74),lines=Math.ceil(n/cols)
@@ -76,15 +91,22 @@ function layoutCoil(c=coil){
  c.core.style.top=topInset+'px'
  for(const line of c.rows.values())line.remove()
  c.rows.clear()
- if(c.first&&c.at)well.scrollTop=topInset+Math.floor(c.at/cols)*pitch+height/2-well.clientHeight/2
+ if(c.restore){
+  const prev=c.restore;c.restore=null
+  if(c.mesh&&prev.cols===cols&&prev.index===c.at){
+   c.shift=c.goal=prev.shift;well.scrollTop=prev.scroll
+   Object.assign(c.pointer,prev.pointer,{target:0})
+  }else locateCoil(c,c.at)
+ }else if(c.first&&c.at)locateCoil(c,c.at)
  fillCoil(c);drawRibbon(c)
  if(r.count!=null)c.first=false
 }
 function fillCoil(c){
  if(coil!==c)return
  const {well,track,topInset,pitch,cols,lines,r,rows}=c
- const top=Math.max(0,Math.floor((well.scrollTop-topInset)/pitch)-1)
- const bottom=Math.min(lines,Math.ceil((well.scrollTop+well.clientHeight*(c.mesh?1.76:1)-topInset)/pitch)+1)
+ const offset=c.mesh?c.shift/cols:0
+ const top=Math.max(0,Math.floor((well.scrollTop-topInset)/pitch+offset)-1)
+ const bottom=Math.min(lines,Math.ceil((well.scrollTop+well.clientHeight*(c.mesh?1.76:1)-topInset)/pitch+offset)+1)
  const range=[top,bottom].join('-')
  if(c.range===range)return
  c.range=range
@@ -99,8 +121,11 @@ function fillCoil(c){
    const b=el('button','<img decoding="async" hidden alt=""><span>'+String(i+1).padStart(3,'0')+'</span>')
    b.dataset.n=i;b.setAttribute('aria-label',String(i+1))
    b.onclick=()=>{
+    if(c.closing||scanning)return
     if(!b.dataset.key){c.pending=i;b.classList.add('pendingFrame');return}
-    loadAlbum(r,b.dataset.key,b)
+    c.at=i;c.pending=null
+    if(c.mesh){c.goal=c.shift;c.opening=false;c.progress=1}
+    loadAlbum(c.r,b.dataset.key,b)
    }
    line.append(b)
    if(c.cache.has(i))coatFrame(c,b,c.cache.get(i))
@@ -152,6 +177,7 @@ function coilResult(v){
 }
 function closeCoil(now=false,rolled=false){
  const c=coil;if(!c)return
+ if(albumLanding?.coil===c){albumLanding=null;shelfPick=null}
  if(c.mesh&&!now&&!rolled&&!reduced()){
   if(c.closing)return
   c.closing=performance.now();c.fromProgress=c.progress;c.remaining=0;c.opening=false;c.pointer.target=0
@@ -170,7 +196,7 @@ function closeCoil(now=false,rolled=false){
  if(shelfMode==='lanes')for(const r of rollList)if(r.lane?._visible){r.lane._range='';updateLane(r)}
  if(now||reduced()){c.node.remove();return}
  c.focus?.focus({preventScroll:true})
- if(!c.rail)flyCassette(getBox(c.core),target,false,true)
+ if(!c.rail)flyCassette(getBox(c.core),target?.querySelector('.canister')||target,false,true)
  c.core.style.opacity=0
  let j=0
  if(!c.mesh)for(const line of [...c.rows.values()].reverse())animateCut(line,[{clipPath:'inset(-32px -60px)'},{clipPath:line.classList.contains('reverse')?'inset(0 0 0 100%)':'inset(0 100% 0 0)'}],255,Math.min(120,j++*38))
@@ -247,4 +273,112 @@ function dissolveCoil(){
   }
   handoff()
  })
+}
+
+// The winding offset is measured in exposures, independent of the camera scroll.
+function locateCoil(c,i){
+ if(c.mesh){
+  c.shift=c.goal=Math.max(0,i-Math.floor((c.cols-1)/2))
+  c.well.scrollTop=0
+ }else c.well.scrollTop=c.topInset+Math.floor(i/c.cols)*c.pitch+c.height/2-c.well.clientHeight/2
+}
+function windUnderCursor(c,e){
+ if(c!==coil||!c.mesh||c.closing||e.ctrlKey||e.metaKey||!c.r.count||scanning)return
+ const g=c.mesh,box=getBox(g.canvas),x=e.clientX-box.x,y=e.clientY-box.y
+ const b=g.hit(x,y)
+ if(!b)return
+ e.preventDefault()
+ const delta=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY
+ if(!delta)return
+ const p=c.pointer
+ p.px=x;p.py=y;p.target=reduced()?0:1
+ const now=performance.now()
+ if(!c.wheel||now-c.wheel.time>260||Math.hypot(x-c.wheel.x,y-c.wheel.y)>12)
+  c.wheel={x,y,slot:Math.round(+b.dataset.n-c.shift),fraction:0}
+ const wheel=c.wheel
+ wheel.time=now
+ if(Math.sign(wheel.fraction)!==Math.sign(delta))wheel.fraction=0
+ wheel.fraction+=e.deltaMode?Math.sign(delta):cap(delta/90,-3,3)
+ const steps=Math.round(wheel.fraction)
+ wheel.fraction-=steps
+ if(!steps)return
+ c.opening=false;c.progress=1
+ c.goal=cap(Math.round(c.goal)+steps,-wheel.slot,c.r.count-1-wheel.slot)
+ c.at=c.goal+wheel.slot;c.pending=null
+ drawRibbon(c)
+}
+function coilFrameBox(c,b){
+ if(!c.mesh)return getBox(b?.firstElementChild)
+ const g=c.mesh,pick=g.picks?.find(k=>k.pick===b)
+ if(!pick)return
+ const box=getBox(g.canvas),d=g.data
+ let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
+ for(let i=1;i<pick.n;i++){
+  for(const j of [1,g.grid-1]){
+   const k=12*(pick.base+i*(g.grid+1)+j),scale=1/(1-d[k+2]/g.lens)
+   const x=box.x+g.W/2+(d[k]-g.W/2)*scale,y=box.y+g.H/2+(d[k+1]-g.H/2)*scale
+   left=Math.min(x,left);right=Math.max(x,right);top=Math.min(y,top);bottom=Math.max(y,bottom)
+  }
+ }
+ return {x:left,y:top,width:right-left,height:bottom-top}
+}
+function editCoilFrame(c,b){
+ const box=coilFrameBox(c,b),source=b.firstElementChild
+ coilBookmark={path:c.r.path,index:+b.dataset.n,cols:c.cols,scroll:c.well.scrollTop,shift:c.shift,
+  pointer:{...c.pointer},cache:c.cache,generation:c.generation,rail:c.rail}
+ const layer=!reduced()&&captureSurface(usable(source)?source:preparedPhoto(active()),box)
+ albumLanding=null;closeCoil(true);stopFilmMotion();endFlight()
+ // Leave overview set through the room switch to bypass the grid and its film transport.
+ goRoom('edit');overview=resumeAlbum=false;albumActions()
+ showFilmFrame('strip',id,true);clearTimeout(rollRenderTimer)
+ if(layer){
+  const f=openFlight({type:'route',key:id,fromRoom:'roll',el:layer})
+  const to=focusBox(false,false,aspect(layer))?.box
+  const anim=travelLayer(layer,box,to,435*motionFactor(),routeCurve)
+  if(anim)anim.onfinish=()=>holdForReal(f);else endFlight()
+ }
+ render()
+}
+function returnToCoil(){
+ const prev=coilBookmark||(loadedAlbum()&&['rack','lanes'].includes(shelfMode)?{path:loadedAlbum().path}:null)
+ if(!prev||!id||isBack)return false
+ const r=rollList.find(v=>v.path===prev.path)
+ if(!r||r.unavailable||!r.count||!r.card||!sequence.length||(!r.temp&&albumPath(currentFolder)!==albumPath(r.path)))return false
+ // Match the clicked exposure even when RAW+JPG are grouped, or when
+ // the edit sequence was sorted independently of the album index.
+ const selected=mateById.get(id)
+ const ids=new Set([id,selected?.raw.id,selected?.jpg.id].filter(Boolean))
+ let found
+ for(const entry of prev.cache||[])if(ids.has(entry[1].key)){found=entry;break}
+ const at=found?found[0]:sequence.indexOf(active())
+ if(at<0)return false
+ const existing=flight?.key===id&&!flight.handing?flight.el:null
+ const box=liveBox(existing)||focusBox()?.box
+ const layer=!reduced()&&captureSurface(existing||centerSource(),box)
+ endFlight();stopFilmMotion();overview=true;goRoom('roll')
+ const anchor=prev.rail?r.railButton?.firstElementChild:r.card
+ coilFocus(r,anchor,at,prev)
+ const c=coil
+ if(!c){layer?.remove();return true}
+ const paint=()=>{
+  if(!c.mesh)return
+  cancelAnimationFrame(c.tick);c.tick=0
+  paintRibbon(c,performance.now())
+ }
+ paint()
+ const target=()=>c.rows.get(Math.floor(at/c.cols))?.children[at%c.cols]
+ let b=target(),to=coilFrameBox(c,b)
+ const well=getBox(c.well)
+ if(!to||to.width<24||centerY(to)<well.y||centerY(to)>well.bottom){
+  locateCoil(c,at);fillCoil(c);paint();b=target();to=coilFrameBox(c,b)
+ }
+ if(!layer||!to?.width){layer?.remove();return true}
+ const f=openFlight({type:'route',key:id,el:layer})
+ const anim=travelLayer(layer,box,to,435*motionFactor(),routeCurve)
+ if(!anim){endFlight();return true}
+ anim.onfinish=()=>{
+  if(f!==flight)return
+  layer.animate([{opacity:1},{opacity:0}],{duration:115*motionFactor(),fill:'forwards'}).onfinish=()=>{if(f===flight)endFlight()}
+ }
+ return true
 }

@@ -21,7 +21,7 @@ function stageChange(){
  cancelAnimationFrame(stageFrame);stageFrame=0
  if(!id)return
  if(active().d?.palette!==d.palette)scheduleStripLooks(180)
- active().d=d;rememberDraft(active())
+ active().d=d;rememberDraft(active());if(guide)guideBar()
  const dirty=changed(active())
  $('apply').disabled=$('revert').disabled=!dirty
  txt('pending',dirty?'预览中':'已应用')
