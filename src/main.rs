@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::mpsc,
     thread,
 };
 use tao::{
@@ -16,6 +16,41 @@ use tao::{
 };
 use wry::WebViewBuilderExtWindows;
 use wry::{http::Response, WebViewBuilder};
+// Bound individual WebView2 responses when transferring 16-bit RGBA surfaces.
+fn surface_bytes(path: &std::path::Path, query: Option<&str>) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const PART: u64 = 8 * 1024 * 1024;
+    let part = query.and_then(|q| q.split('&').find_map(|s| s.strip_prefix("part=")))
+        .and_then(|n| n.parse::<u32>().ok());
+    if let Some(index) = part {
+        let mut f = fs::File::open(path)?;
+        f.seek(SeekFrom::Start(u64::from(index) * PART))?;
+        let mut bytes = Vec::with_capacity(PART as usize);
+        f.take(PART).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    } else {
+        fs::read(path)
+    }
+}
+// Bounded worker count. Foreground frames never queue behind thumbnail or
+// proof reads. RequestAsyncResponders are completed off the WebView thread.
+type ReadJob = Box<dyn FnOnce() + Send + 'static>;
+fn readers(count: usize) -> impl Fn(ReadJob) + Send + Sync {
+    let mut pool = Vec::new();
+    for _ in 0..count {
+        let (tx, rx) = mpsc::channel::<ReadJob>();
+        thread::spawn(move || {
+            for job in rx { job(); }
+        });
+        pool.push(tx);
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let position = AtomicUsize::new(0);
+    move |job| {
+        let i = position.fetch_add(1, Ordering::Relaxed) % pool.len();
+        if let Err(e) = pool[i].send(job) { (e.0)(); }
+    }
+}
 fn main() {
     let base = std::env::current_exe()
         .unwrap()
@@ -27,7 +62,7 @@ fn main() {
     fs::create_dir_all(&tmp).unwrap();
     let ev = EventLoopBuilder::<Value>::with_user_event().build();
     let win = WindowBuilder::new()
-        .with_title("Luma   /   摄影工坊   ·   P3   /   暗房 2")
+        .with_title(format!("Luma {}", env!("CARGO_PKG_VERSION").strip_suffix(".0").unwrap_or(env!("CARGO_PKG_VERSION"))))
         .with_window_icon(
             tao::window::Icon::from_rgba(include_bytes!("icon.rgba").to_vec(), 64, 64).ok(),
         )
@@ -35,8 +70,7 @@ fn main() {
         .with_min_inner_size(LogicalSize::new(1020., 670.))
         .build(&ev)
         .unwrap();
-    let python = std::env::var_os("LUMA_PYTHON").unwrap_or_else(|| "python.exe".into());
-    let mut child = Command::new(python)
+    let mut child = Command::new(r"D:\chaiNNer-Photo\runtime\Scripts\python.exe")
         .args(["-X", "utf8", "-u", "studio.py"])
         .args(std::env::args_os().skip(1))
         .creation_flags(0x08000000)
@@ -47,7 +81,20 @@ fn main() {
         ))
         .spawn()
         .unwrap();
-    let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+    let mut pipe = child.stdin.take().unwrap();
+    let (input, commands) = mpsc::channel::<Value>();
+    let write_events = ev.create_proxy();
+    thread::spawn(move || {
+        for command in commands {
+            if writeln!(pipe, "{command}").is_err() {
+                let _ = write_events.send_event(json!({"error":"无法连接处理引擎"}));
+                break;
+            }
+        }
+    });
+    let count = thread::available_parallelism().map_or(8, |n| n.get());
+    let foreground = readers((count / 4).clamp(2, 4));
+    let background = readers((count / 4).clamp(2, 4));
     let out = child.stdout.take().unwrap();
     let p = ev.create_proxy();
     thread::spawn(move || {
@@ -59,20 +106,41 @@ fn main() {
         let _ = p.send_event(json!({"error":"处理引擎已退出，请重启 Luma"}));
     });
     let q = ev.create_proxy();
-    let view=WebViewBuilder::new().with_https_scheme(true).with_custom_protocol("luma".into(),move|_,req|{
+    let view=WebViewBuilder::new()
+    .with_default_context_menus(false)
+    .with_browser_accelerator_keys(false)
+    .with_back_forward_navigation_gestures(false)
+    .with_devtools(false)
+    .with_https_scheme(true)
+    .with_asynchronous_custom_protocol("luma".into(),move|_,req,responder|{
+ let uri=req.uri().path();
+ let priority=uri.ends_with(".pix")&&!uri.contains("-proof")&&!uri.contains("-plain");
+ let tmp=tmp.clone();
+ let respond=move||{
  let k=req.uri().path().trim_start_matches('/');
- let (ty,b)=if k.is_empty(){("text/html; charset=utf-8",include_bytes!("index.html").to_vec())}else if (k.ends_with(".pix")||k.ends_with(".jpg"))&&k.bytes().all(|v|v.is_ascii_alphanumeric()||v==b'-'||v==b'.'){(if k.ends_with(".pix"){"application/octet-stream"}else{"image/jpeg"},fs::read(tmp.join(k)).unwrap_or_default())}else{("text/plain",vec![])};
- Response::builder().header("Content-Type",ty).header("Cache-Control","no-store").header("Content-Security-Policy","default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'").body(b.into()).unwrap()
+ let caching=if k.ends_with("-hd.jpg")||k.starts_with("look-")||k.starts_with("grade-"){"private,max-age=604800,immutable"}else{"no-store"};
+ let (ty,b)=if k.is_empty(){("text/html; charset=utf-8",include_bytes!("index.html").to_vec())}else if (k.ends_with(".pix")||k.ends_with(".jpg"))&&k.bytes().all(|v|v.is_ascii_alphanumeric()||v==b'-'||v==b'.'){(if k.ends_with(".pix"){"application/octet-stream"}else{"image/jpeg"},surface_bytes(&tmp.join(k), req.uri().query()).unwrap_or_default())}else{("text/plain",vec![])};
+ responder.respond(Response::builder().header("Content-Type",ty).header("Cache-Control",caching).header("Content-Security-Policy","default-src 'self'; img-src 'self' data: blob:; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'").body(b).unwrap());
+ };
+ if priority {foreground(Box::new(respond))} else {background(Box::new(respond))}
  }).with_url("luma://localhost").with_navigation_handler(|u|u=="https://luma.localhost/"||u=="http://luma.localhost/"||u=="luma://localhost/"||u=="luma://localhost"||u=="about:blank").with_ipc_handler(move|r|{
  let Ok(mut a)=serde_json::from_str::<Value>(r.body()) else{return};
  let op=a["op"].as_str().unwrap_or("").to_owned();
  let inp=input.clone();let qq=q.clone();
- let post=move|v:Value|{if writeln!(inp.lock().unwrap(),"{v}").is_err(){let _=qq.send_event(json!({"error":"无法连接处理引擎"}));}};
- if matches!(op.as_str(),"folder"|"files"|"destination"|"reference"){
+ if op=="windowCommand" {
+     if let Some(action @ ("minimize" | "maximize" | "fullscreen"))=a["action"].as_str() {
+         let _=qq.send_event(json!({"nativeWindow":action}));
+     }
+     return
+ }
+ let post=move|v:Value|{if inp.send(v).is_err(){let _=qq.send_event(json!({"error":"无法连接处理引擎"}));}};
+ if matches!(op.as_str(),"folder"|"files"|"destination"|"reference"|"pickRollFiles"|"pickRollFolder"|"pickCube"){
  thread::spawn(move||{
  let d=rfd::FileDialog::new();
- let files=if op=="folder"||op=="destination"{d.pick_folder().map(|p|vec![p])}else{
- let d=d.add_filter("照片",&["jpg","jpeg","heic","heif","tif","tiff","png","webp","avif","arw","dng","nef","cr2","cr3","raf","orf","rw2","pef","srw","bmp","jxl"]);
+ let files=if op=="folder"||op=="destination"||op=="pickRollFolder"{d.pick_folder().map(|p|vec![p])}else if op=="pickCube"{
+ d.add_filter("3D LUT · sRGB",&["cube"]).pick_files()
+ }else{
+ let d=d.add_filter("照片",&["jpg","jpeg","heic","heif","tif","tiff","png","webp","avif","arw","dng","nef","cr2","cr3","raf","orf","rw2","pef","srw","bmp","jxl","jfif","jpe","nrw","crw","srf","sr2","rwl","3fr","fff","iiq","mos","mrw","x3f","erf","kdc","dcr","mef"]);
  if op=="reference"{d.pick_file().map(|p|vec![p])}else{d.pick_files()}};
  if let Some(paths)=files{a["paths"]=json!(paths);post(a)}
  });
@@ -81,6 +149,23 @@ fn main() {
     ev.run(move |e, _, flow| {
         *flow = ControlFlow::Wait;
         match e {
+            Event::UserEvent(v) if v["nativeWindow"].is_string() => {
+                match v["nativeWindow"].as_str() {
+                    Some("minimize") => win.set_minimized(true),
+                    Some("maximize") => {
+                        if win.fullscreen().is_some() { win.set_fullscreen(None); }
+                        win.set_maximized(!win.is_maximized());
+                    }
+                    Some("fullscreen") => {
+                        let mode = if win.fullscreen().is_some() { None } else {
+                            Some(tao::window::Fullscreen::Borderless(win.current_monitor()))
+                        };
+                        win.set_fullscreen(mode);
+                    }
+                    _ => {}
+                }
+                let _ = view.evaluate_script(&format!("receive({{fullWindow:{}}})",win.fullscreen().is_some()));
+            }
             Event::UserEvent(v) if v["quit"] == true => {
                 let _ = child.kill();
                 let _ = child.wait();

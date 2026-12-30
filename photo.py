@@ -2,14 +2,16 @@ import os,sys,time,ctypes,math,hashlib,subprocess,json,functools,shutil,threadin
 from pathlib import Path
 HOME=Path(__file__).resolve().parent
 sys.path.insert(0,str(HOME/'deps'))
-os.environ.setdefault('OMP_NUM_THREADS','4')
+os.environ.setdefault('OMP_NUM_THREADS','6')
+os.environ.setdefault('VIPS_CONCURRENCY',str(min(10,max(2,(os.cpu_count() or 4)-4))))
+import stocks
 import numpy as np,cv2,tifffile,pillow_heif,pillow_avif
 from PIL import Image,ImageOps,ImageCms
 from io import BytesIO
 pillow_heif.register_heif_opener()
-cv2.setNumThreads(4)
-RAW='arw dng nef cr2 cr3 raf orf rw2 pef srw'.split()
-EXT=RAW+'jpg jpeg heic heif tif tiff png webp avif bmp jxl'.split()
+cv2.setNumThreads(min(8,max(2,(os.cpu_count() or 4)//2)))
+RAW='arw dng nef cr2 cr3 raf orf rw2 pef srw nrw crw srf sr2 rwl 3fr fff iiq mos mrw x3f erf kdc dcr mef'.split()
+EXT=RAW+'jpg jpeg jfif jpe heic heif tif tiff png webp avif bmp jxl'.split()
 CACHE=HOME/'cache';CACHE.mkdir(exist_ok=True)
 RR=HOME/'RapidRAW'/'RapidRAW.exe'
 SRGB=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB'))
@@ -34,14 +36,40 @@ def rawfile(f):
   p=subprocess.run([str(RR),'export',str(f),'--output',str(tmp),'--format','tiff','--tiff-bit-depth','16','--keep-metadata'],creationflags=0x08000000,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180)
   if not p.returncode and tmp.exists():os.replace(tmp,out)
  return out
+def profiled_rgb(im,icc):
+ if icc:
+  try:return ImageCms.profileToProfile(im,ImageCms.ImageCmsProfile(BytesIO(icc)),SRGB,outputMode='RGB')
+  except (ImageCms.PyCMSError,ValueError,OSError):pass
+ return im.convert('RGB')
 def thumb(f):
  if f.suffix.lower()[1:] in RAW:
   import rawpy
   with rawpy.imread(str(f)) as r:
-   t=r.extract_thumb(); im=Image.open(BytesIO(t.data)) if t.format==rawpy.ThumbFormat.JPEG else Image.fromarray(t.data)
- else:im=Image.open(f)
+   try:
+    t=r.extract_thumb();im=Image.open(BytesIO(t.data)) if t.format==rawpy.ThumbFormat.JPEG else Image.fromarray(t.data)
+   except (rawpy.LibRawNoThumbnailError,rawpy.LibRawUnsupportedThumbnailError):
+    return small(r.postprocess(half_size=True,use_camera_wb=True,output_color=rawpy.ColorSpace.sRGB),640)
+ else:
+  try:
+   im=Image.open(f)
+   if im.width*im.height>24000000 and f.suffix.lower() in ('.tif','.tiff','.png','.jpg','.jpeg','.webp','.bmp'):
+    im.close();raise ValueError('stream thumbnail')
+  except (OSError,ValueError,Image.DecompressionBombError):
+   import pyvips as v
+   v.cache_set_max(0)
+   a=v.Image.thumbnail(str(f),640,height=640,size='down')
+   if a.hasalpha():a=a.flatten()
+   if a.get_typeof('icc-profile-data'):
+    try:a=a.icc_transform('srgb',embedded=True)
+    except v.Error:a=a.colourspace('srgb')
+   else:a=a.colourspace('srgb')
+   return a.cast('uchar').numpy()
  with im:
-  im.draft('RGB',(200,200));im.thumbnail((240,240));return np.asarray(ImageOps.exif_transpose(im).convert('RGB'))
+  icc=im.info.get('icc_profile')
+  im.draft('RGB',(480,480));im.thumbnail((640,640),Image.Resampling.LANCZOS)
+  im=ImageOps.exif_transpose(im)
+  if im.mode.startswith('I;16'):return cv2.cvtColor((np.asarray(im)>>8).astype('uint8'),cv2.COLOR_GRAY2RGB)
+  return np.asarray(profiled_rgb(im,icc))
 P3=(HOME/'DisplayP3.icc').read_bytes()
 def linear_profile():
  import struct
@@ -51,8 +79,7 @@ def linear_profile():
   if b[n:n+4] in (b'rTRC',b'gTRC',b'bTRC'):
    b[off:off+16]=struct.pack('>4sIII',b'para',0,0,65536);b[n+8:n+12]=struct.pack('>I',16)
   elif b[n:n+4]==b'desc':
-   name='Linear P3'.encode('utf-16-be');length=int.from_bytes(b[n+8:n+12],'big')
-   if length>=28+len(name):b[off+20:off+24]=struct.pack('>I',len(name));b[off+28:off+28+len(name)]=name
+   name='Linear P3'.encode('utf-16-be');b[off+20:off+24]=struct.pack('>I',len(name));b[off+28:off+28+len(name)]=name
  return bytes(b)
 LINEAR=linear_profile()
 def convert(a,source,target=P3):
@@ -64,12 +91,52 @@ def vipsread(f):
  import pyvips as v
  v.cache_set_max(0)
  a=v.Image.new_from_file(str(f)).autorot()
- if a.hasalpha():raise ValueError('此图含透明通道，请使用原件复制或专业显影')
+ return vips_pixels(a)
+def vips_pixels(a):
+ if a.hasalpha():
+  full_alpha={'uchar':255,'ushort':65535}.get(a.format)
+  if full_alpha is None or a[-1].min()!=full_alpha:raise ValueError('此图含透明通道，请使用原件复制或专业显影')
+  a=a[:-1]
+ if a.interpretation=='cmyk':
+  if a.get_typeof('icc-profile-data'):a=a.icc_transform('srgb',embedded=True,depth=16)
+  else:a=a.colourspace('srgb')
  icc=a.get('icc-profile-data') if a.get_typeof('icc-profile-data') else None
- if a.bands==1:a=a.bandjoin([a,a]);icc=None
+ if a.bands==1:
+  if icc:
+   try:a=a.icc_transform('srgb',embedded=True,depth=16);icc=SRGB.tobytes()
+   except v.Error:icc=None
+  if a.bands==1:a=a.bandjoin([a,a]);icc=None
  if a.bands!=3 or a.format not in ('uchar','ushort'):raise ValueError('仅支持 RGB 8/16 位，浮点 HDR 请用专业显影')
  arr=a.numpy()
  return convert(arr.astype('uint16')*257 if arr.dtype==np.uint8 else arr,icc)
+# Keep a lazy, oriented source. Only materialize the requested crop or display size.
+def large_source(f):
+ if f.suffix.lower()[1:] not in ('jpg','jpeg','jfif','jpe','tif','tiff','png','jxl','webp','bmp'):return None
+ try:
+  import pyvips as v
+  v.cache_set_max(0)
+  image=v.Image.new_from_file(str(f)).autorot()
+  if image.width*image.height<24000000 or image.format not in ('uchar','ushort') or image.hasalpha():return None
+  return image
+ except Exception:return None
+
+def stream_geometry(src,d):
+ angle=int(d.get('rotation',0))%4
+ if angle:src=src.rot(('d0','d90','d180','d270')[angle])
+ if d.get('flip'):src=src.fliphor()
+ x,y,w,h=crop_rect(src.width,src.height,d)
+ return src.crop(x,y,w,h)
+
+def stream_pixels(src,limit=0):
+ scale=limit/max(src.width,src.height)
+ if 0<scale<1:src=src.resize(scale,kernel='lanczos3')
+ return vips_pixels(src)
+
+def preview_region(f,d,limit):
+ src=large_source(f)
+ if src is None:return None
+ return stream_pixels(stream_geometry(src,d),limit)
+
 def unpack(f,image,depth=0,prim=12):
  import pq
  a,g=pq.split(image,depth,prim)
@@ -95,6 +162,9 @@ def decode(f):
  if ext in ('heif','heic','avif'):
   owner=pillow_heif.open_heif(f,convert_hdr_to_8bit=False,hdr_to_16bit=True)
   a=np.asarray(owner).copy()
+  if a.ndim==2:a=a[:,:,None]
+  if a.ndim==3 and a.shape[-1] in (2,4) and a[:,:,-1].min()==np.iinfo(a.dtype).max:a=a[:,:,:-1].copy()
+  if a.ndim==3 and a.shape[-1]==1:a=np.repeat(a,3,axis=-1)
   if a.ndim!=3 or a.shape[-1]!=3:raise ValueError('仅支持无透明通道的 RGB')
   prof=owner.info.get('icc_profile')
   depth=int(owner.info.get('bit_depth',8))
@@ -107,19 +177,27 @@ def decode(f):
   if depth in (10,12) and a.dtype==np.uint16:
    a=cv2.multiply(a,65535/((2**depth-1)<<(16-depth)),dtype=cv2.CV_16U)
   return convert(a.astype('uint16')*257 if a.dtype==np.uint8 else a,prof)
- with Image.open(f) as im:
-  if 'A' in im.getbands():raise ValueError('透明通道请使用原件复制')
+ try:reader=Image.open(f)
+ except Image.DecompressionBombError:return vipsread(f)
+ with reader as im:
+  if 'A' in im.getbands() and im.getchannel('A').getextrema()[0]<255:raise ValueError('透明通道请使用原件复制')
   prof=im.info.get('icc_profile')
-  rgb=ImageOps.exif_transpose(im).convert('RGB')
+  rgb=ImageOps.exif_transpose(im)
+  if rgb.mode in ('L','CMYK','LA'):
+   rgb=profiled_rgb(rgb.convert('L') if rgb.mode=='LA' else rgb,prof);prof=None
+  else:rgb=rgb.convert('RGB')
   return convert(np.array(rgb,dtype=np.uint16)*257,prof)
-def geometry(a,d):
- if d.get('rotation'):a=np.rot90(a,-int(d['rotation']))
- if d.get('flip'):a=a[:,::-1]
- h,w=a.shape[:2]
+def crop_rect(w,h,d):
  ratio=float(d.get('ratio',0));z=1-d.get('crop',0)*.01
  W=max(1,round(min(w,h*ratio if ratio else w)*z));H=max(1,round(min(h,w/ratio if ratio else h)*z))
  x=round((w-W)*(d.get('cx',0)+100)/200);y=round((h-H)*(d.get('cy',0)+100)/200)
- return np.ascontiguousarray(a[y:y+H,x:x+W])
+ return x,y,W,H
+def geometry(a,d,contiguous=True):
+ if d.get('rotation'):a=np.rot90(a,-int(d['rotation']))
+ if d.get('flip'):a=a[:,::-1]
+ x,y,W,H=crop_rect(a.shape[1],a.shape[0],d)
+ view=a[y:y+H,x:x+W]
+ return np.ascontiguousarray(view) if contiguous else view
 def apply(a,lut):
  a=np.ascontiguousarray(a)
  dll.grade(a.ctypes.data,a.size//3,lut.ctypes.data,lut.shape[0]);return a
@@ -154,19 +232,39 @@ def rgb_xyz(points):
 p3_xyz=rgb_xyz([[.68,.32],[.265,.69],[.15,.06]])
 v_xyz=rgb_xyz([[.73,.28],[.165,.84],[.1,-.03]])
 to_v=np.linalg.solve(v_xyz,p3_xyz).T.astype('float32')
+# Immutable LUTs can be reused between frames and preview workers.
+COLOR_KEYS=frozenset('shHue shChroma mdHue mdChroma hiHue hiChroma colorBalance ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match stats film amount paperEV paperWarm paperContrast negativeEV rollLook'.split())
 def make(d,n):
+ params={k:v for k,v in d.items() if k in COLOR_KEYS or k.startswith('hsl')}
+ return color_table(json.dumps(params,sort_keys=True,separators=(',',':')),n)
+
+@functools.lru_cache(maxsize=32)
+def color_table(payload,n):
+ d=json.loads(payload)
  a=cube(n)
+ roll=d.get('rollLook')
+ if roll and roll.get('params'):
+  amt=roll.get('mix',100)*.01
+  a+=(make(roll['params'],n).reshape(-1,3)-a)*amt
  def v(k):return d.get(k,0)*.01
  wb=np.array([v('warm')*.22+v('tint')*.06,-v('tint')*.15,-v('warm')*.22+v('tint')*.04],np.float32)
  a*=np.exp2(wb+d.get('ev',0)/2.2)
  if d.get('film') and d.get('amount',0):
-  lin=np.where(a<=.04045,a/12.92,((a+.055)/1.055)**2.4)
-  lin=(lin@to_v).clip(0,None)*np.exp2(np.float32(d.get('negativeEV',0)))
-  vlog=np.where(lin<=.01,5.6*lin+.125,.241514*np.log10(lin+.00873)+.598206)
-  index=int(d['film'])
-  if index<1 or index>len(FILM):raise ValueError('缺少胶片 LUT')
-  srgb=apply((vlog.clip(0,1)*65535+.5).astype('uint16'),film(index))
-  b=convert(srgb.reshape(-1,1,3),SRGB.tobytes(),P3).reshape(-1,3).astype('float32')/65535
+  index=int(d['film']);ev=d.get('negativeEV',0)
+  if index in stocks.PROFILES:
+   b=stocks.develop(a,index,ev)
+  else:
+   if index>=10**10:
+    rgb=(a*np.float32(2**(ev/2.2))).clip(0,1)
+    srgb=convert((rgb*65535+.5).astype('uint16').reshape(-1,1,3),P3,SRGB.tobytes())
+    srgb=apply(srgb,stocks.lut(index))
+   else:
+    if index<1 or index>len(FILM):raise ValueError('缺少胶片 LUT')
+    lin=np.where(a<=.04045,a/12.92,((a+.055)/1.055)**2.4)
+    lin=(lin@to_v).clip(0,None)*np.exp2(np.float32(ev))
+    vlog=np.where(lin<=.01,5.6*lin+.125,.241514*np.log10(lin+.00873)+.598206)
+    srgb=apply((vlog.clip(0,1)*65535+.5).astype('uint16'),film(index))
+   b=convert(srgb.reshape(-1,1,3),SRGB.tobytes(),P3).reshape(-1,3).astype('float32')/65535
   # Additional digital print controls after the combined negative/paper LUT.
   b=.42+(b-.42)*(1+v('paperContrast')*.45)
   b*=np.exp2(np.float32(-d.get('paperEV',0)/2.2))
@@ -185,6 +283,18 @@ def make(d,n):
   sat+=v('green')*np.clip((g-(r+b)*.5)*8,0,1)+v('blue')*np.clip((b-r)*5,0,1)+v('orange')*np.clip((r-b)*5,0,1)
  a+=(a-a.mean(axis=1,keepdims=True))*(sat-1)[:,None]
  a=mixer(a,d)
+ if any(d.get(k) for k in ('shChroma','mdChroma','hiChroma')):
+  import colorsys
+  luma=np.array([.2289746,.6917385,.0792869],np.float32)
+  y=np.sum(a*luma,axis=1).clip(0,1)
+  t=(y+v('colorBalance')*.28).clip(0,1)
+  zone=(1-np.abs(t*2-1))**2
+  for key,default,weight in [('sh',215,(1-t)*(1-zone)),('md',35,zone),('hi',48,t*(1-zone))]:
+   power=v(key+'Chroma')
+   if not power:continue
+   hue=np.array(colorsys.hsv_to_rgb(d.get(key+'Hue',default)/360.,1,1),np.float32)
+   hue-=np.dot(hue,luma)
+   a+=hue*(weight*power*.32*np.sqrt(4*y*(1-y)))[:,None]
  if d.get('match') and d.get('stats'):
   src,ref=np.array(d['stats'],np.float32)
   a+=(((a-src[0])*(ref[1]/(src[1]+.001)).clip(.55,1.8)+ref[0])-a)*v('match')
@@ -212,14 +322,56 @@ def tone_curve(a,d):
  return a
 def process(a,d,fast=False,patch=None):
  a=a.copy(order='C')
- if any(k.startswith('hsl') and v for k,v in d.items()) or any(d.get(k) for k in 'ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match film'.split()):
+ roll=d.get('rollLook')
+ if roll:
+  params=roll.get('params',{})
+  d={**d,**{k:d.get(k,0)+params[k]*roll.get('mix',100)/100 for k in ('sharp','grain','clarity','noise','vignette') if k in params}}
+ if roll or any(k.startswith('hsl') and v for k,v in d.items()) or any(d.get(k) for k in 'shChroma mdChroma hiChroma ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match film'.split()):
   a=apply(a,make(d,25 if fast else 49))
  a=tone_curve(a,d)
  h,w=a.shape[:2]
- for key,sigma in [('noise',.95),('clarity',4.2),('sharp',.96)]:
+ if d.get('chromaNoise'):
+  smooth=cv2.GaussianBlur(a,(0,0),1.85)
+  for y in range(0,h,128):
+   b=a[y:y+128].astype('float32')
+   delta=smooth[y:y+128]-b
+   # Only smooth chroma; preserve brightness edges.
+   l=delta[:,:,0]*.229+delta[:,:,1]*.692+delta[:,:,2]*.079
+   b+=(delta-l[:,:,None])*(d['chromaNoise']*.01)
+   a[y:y+128]=b.clip(0,65535)
+  del smooth
+ for key,sigma in [('noise',.95),('texture',1.85),('clarity',4.2),('sharp',max(.3,min(3,d.get('sharpRadius',.96))))]:
   if d.get(key):
-   strength=d[key]*dict(noise=-.009,clarity=.009,sharp=.014)[key]
-   a=cv2.addWeighted(a,1+strength,cv2.GaussianBlur(a,(0,0),sigma),-strength,0)
+   strength=d[key]*dict(noise=-.009,texture=.009,clarity=.009,sharp=.014)[key]
+   low=cv2.GaussianBlur(a,(0,0),sigma)
+   if key=='texture':
+    detail=cv2.GaussianBlur(a,(0,0),.66)
+    for y in range(0,h,128):
+     b=a[y:y+128].astype('float32')
+     b+=(detail[y:y+128].astype('float32')-low[y:y+128])*strength
+     a[y:y+128]=b.clip(0,65535)
+    del detail
+   elif key=='sharp' and d.get('sharpMask'):
+    for y in range(0,h,128):
+     b=a[y:y+128].astype('float32')
+     delta=b-low[y:y+128]
+     mask=(np.abs(delta.mean(axis=2))/(32+45*d['sharpMask'])).clip(0,1)
+     b+=delta*(mask*strength)[:,:,None]
+     a[y:y+128]=b.clip(0,65535)
+   else:a=cv2.addWeighted(a,1+strength,low,-strength,0)
+   del low
+ if d.get('glow'):
+  source=small(a,850).astype('float32')/65535.
+  gate=(source[:,:,0]*.229+source[:,:,1]*.692+source[:,:,2]*.079-.57).clip(0,.43)/.43
+  soft=cv2.GaussianBlur(source*gate[:,:,None],(0,0),max(1,max(gate.shape)*.016))
+  # Interpolate just the rows being composited, even on large RAWs.
+  x=(np.arange(w,dtype=np.float32)+.5)*soft.shape[1]/w-.5
+  for y in range(0,h,128):
+   b=a[y:y+128].astype('float32')
+   yy=(np.arange(y,y+len(b),dtype=np.float32)+.5)*soft.shape[0]/h-.5
+   lit=cv2.remap(soft,*np.meshgrid(x,yy),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+   b+=(65535-b)*lit*(d['glow']*.008)
+   a[y:y+128]=b.clip(0,65535)
  if d.get('vignette') or d.get('grain'):
   rng=np.random.default_rng(27)
   xx=np.linspace(-1,1,w,dtype=np.float32)**2; yy=np.linspace(-1,1,h,dtype=np.float32)**2
@@ -229,9 +381,17 @@ def process(a,d,fast=False,patch=None):
    yy=np.linspace(-1,1,H,dtype=np.float32)[Y:Y+N]**2
   for y in range(0,h,128):
    b=a[y:y+128].astype('float32')
-   b*=1-(xx+yy[y:y+128,None])[:,:,None]**1.6*(d.get('vignette',0)*.002)
+   if d.get('vignette'):
+    radius=xx+yy[y:y+128,None]
+    center=(d.get('vCenter',50)-50)*.012
+    if center:radius=((radius-center)/(1-center*.5)).clip(0,2)
+    feather=1.6*2**((50-d.get('vFeather',50))/39.)
+    b*=1-(radius[:,:,None]**feather)*(d['vignette']*.002*2**(1.6-feather))
    if d.get('grain'):b+=rng.standard_normal((*b.shape[:2],1),dtype='float32')*(d['grain']*19)
    a[y:y+128]=b.clip(0,65535)
+ if d.get('emulsion'):
+  import darkroom
+  darkroom.develop(a,d['emulsion'],patch)
  return a
 def stats(a):
  b=small(a,240).reshape(-1,3).astype('float32')/65535
@@ -255,7 +415,7 @@ def camera_data(f,wide=False):
   keys=(33434,33437,34855,36867,36868,36880,36881,36882,37377,37378,37379,37380,37383,37385,37386,41989,42035,42036)
   data={tag:sub[tag] for tag in keys if tag in sub}
   if not b and not data:return b''
-  b[274]=1;b[305]='Luma Studio';b[34665]={**data,40961:65535 if wide else 1}
+  b[274]=1;b[305]='Luma';b[34665]={**data,40961:65535 if wide else 1}
   return b.tobytes()
 def write(a,p,fmt,quality,exif=b'',date=None):
  if fmt not in ('jpg','p3jpg','spng','spng16','stif','tif','png'):raise ValueError('未知输出格式')
@@ -276,3 +436,5 @@ def write(a,p,fmt,quality,exif=b'',date=None):
   im=Image.fromarray(cv2.convertScaleAbs(a,alpha=1/257))
   if fmt=='spng':im.save(p,format='PNG',compress_level=3,icc_profile=profile,exif=exif)
   else:im.save(p,format='JPEG',quality=quality,subsampling=0,exif=exif,icc_profile=profile)
+
+

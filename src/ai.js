@@ -1,19 +1,39 @@
 function signature(){return JSON.stringify([id,d.model,d.rotation,d.flip,d.ratio,d.cx,d.cy,d.crop,d.steps,d.prompt,d.genSize,d.up,d.draft,d.seed])}
 function patchSignature(){return JSON.stringify([signature(),d.px,d.py,d.patch])}
 function progressLabel(){
- if(!busy||!['patch','scene'].includes(job))return
+ if(busy&&job==='online'){
+  const status=netMessage+' · '+Math.floor((performance.now()-renderClock)/1000)+' 秒'
+  txt('message',status)
+  if($('netForm'))$('netForm').querySelector('.netFeedback').textContent=status
+  return
+ }
+ if(!$('aiStatus')||!busy||!['patch','scene'].includes(job))return
  const elapsed=Math.floor((performance.now()-renderClock)/1000)
  txt('aiStatus',(job==='scene'?'生成整张':'局部试算')+' · '+elapsed+' 秒')
 }
 function aiPanel(a){
  let m=d.model??-1,G=m===5
- a.innerHTML='<div class="panel aiPro"><div class=row><b>AI 修复</b><button class=sub onclick="off()">关闭 AI</button></div>'+
- '<div class=modelGrid>'+models.map(([n,v,s],i)=>'<button title="'+models[i][3]+'" class="'+(m===i?'on':'')+'" onclick="choose('+i+')"><img src="/demo'+i+'.jpg"><span>'+n+'<small>'+v+'</small></span></button>').join('')+'</div>'+
- (m<0?'<p>选择模型后，试算选区或生成整张。</p>':'<div class=rule></div><div class=row><b>'+models[m][0]+'</b><small id=aiStatus></small></div>'+
+ const nav=isBack?'':'<div class="seg aiTabs">'+[['device','本机处理'],['online','在线创作']].map(([key,title])=>'<button class="'+(aiTab===key?'on':'')+'" onclick="changeAITab(&quot;'+key+'&quot;)">'+ic(key==='device'?'monitor':'cloud')+title+'</button>').join('')+'</div>'
+ if(aiTab==='online'&&!isBack){
+  a.innerHTML=nav+'<div class="panel aiPro" id=netForm></div>'
+  drawOnline($('netForm'),false);return
+ }
+ const card=([n,v,s,tip],i)=>'<button title="'+tip+'" aria-pressed="'+(m===i)+'" class="'+(m===i?'on':'')+'" onclick="choose('+i+')"><img alt="" src="/demo'+i+'.jpg"><span>'+n+'<small>'+v+(i===3||i===4?' · '+s:'')+'</small></span></button>'
+ const tiles=models.map(card)
+ const deck='<div class=modelGrid>'+tiles.slice(0,4).join('')+'</div><h4>放大与重建</h4><div class=modelGrid>'+tiles.slice(4).join('')+'</div>'
+ const picked=m<0?'':'<button class=modelPick aria-expanded=false onclick="toggleModels(this)"><img alt="" src="/demo'+m+'.jpg"><span>'+models[m][0]+'<small>'+models[m][1]+'</small></span>'+ic('chevron-down')+'</button>'
+ a.innerHTML=nav+'<div class="panel aiPro">'+
+ (m<0?'<div class=row><b>修复细节</b></div>'+deck:'<div class=row>'+picked+'<button class=sub onclick="off()">关闭 AI</button></div><div hidden id=allModels>'+deck+'</div><div class=row><small id=aiStatus></small></div><p class=modelHint>'+models[m][3]+'</p>'+
  (G?'<div class=row>全图精度<select onchange="option(&quot;genSize&quot;,+this.value)">'+[[512,'快速 · 长边 512'],[1024,'精细 · 长边 1024'],[0,'原片分块 · 1×'],[-1,'小图放大 · 4×']].map(([v,t])=>'<option value="'+v+'" '+(v===(d.up?-1:d.genSize??512)?'selected':'')+'>'+t+'</option>').join('')+'</select></div><div class=row>采样步数<select onchange="option(&quot;steps&quot;,+this.value)"><option value=6>6 步</option><option value=20 '+(d.steps===20?'selected':'')+'>20 步</option></select></div><input class=wide type=text value="'+esc(d.prompt)+'" placeholder="描述希望生成的质感（可选）" onchange="option(&quot;prompt&quot;,this.value)">':m>=3?'<div class=row>输出方式<select onchange="option(&quot;size&quot;,+this.value)"><option value=0>原片分块 · 1×</option><option value=2 '+(d.draft?'selected':'')+'>快速缩图 · 1×</option><option value=1 '+(d.up?'selected':'')+'>放大 '+models[m][2]+'</option></select></div>':'')+
  slider(['mix','混合强度',0,100,1,40])+
  '<div class=aiActions><button class=sub onclick="testPatch()">试算选区</button><button class=primary id=sceneAction onclick="generateScene()">生成整张</button></div><button class="wide sub" id=returnFull onclick="selectArea()">返回全图</button><button id=reroll class="wide sub" onclick="generateScene(true)">重新生成 · 换一个版本</button><div id=aiInfo class=hint></div>')+'</div>'
  updateAI()
+}
+function toggleModels(button){
+ const deck=$('allModels')
+ deck.hidden=!deck.hidden
+ button.setAttribute('aria-expanded',String(!deck.hidden))
+ if(!deck.hidden)glide(deck)
 }
 function updateAI(){
  if(!$('aiInfo'))return
@@ -36,6 +56,7 @@ function choose(i){
  if(busy)return toast('请先完成或取消当前任务')
  resetView=true;aiMode=split=whole=false
  update(models[i][0],{model:i,mix:[32,42,42,36,42,24][i],up:false,draft:false,genSize:512})
+ $('inspector').scrollTop=0;glide($('inspector'))
 }
 function selectArea(){fullView();split=false;pickRegion=true;resetView=true;fit();toast('拖动白框后点试算选区')}
 function generateScene(fresh=false){

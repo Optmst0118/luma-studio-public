@@ -35,21 +35,33 @@ def list_folder(q,ext,emit):
     try:
      if item.is_dir(follow_symlinks=False):
       if not item.stat(follow_symlinks=False).st_file_attributes&6:folders.append(item.name)
-     elif Path(item.name).suffix[1:].lower() in ext:count+=1
+     elif item.is_file(follow_symlinks=False) and Path(item.name).suffix[1:].lower() in ext:count+=1
     except OSError:continue
   emit(browser=dict(path=str(p),parent=str(p.parent),folders=sorted(folders,key=str.casefold),count=count),browseKey=q['key'])
  except OSError:emit(browseError='文件夹不可用或存储卡已移除',browseKey=q['key'])
 
 def photos(p,deep,ext):
+ if not deep:
+  with os.scandir(p) as scan:
+   names=[f.name for f in scan if not f.name.startswith(('.','$')) and Path(f.name).suffix[1:].lower() in ext and f.is_file(follow_symlinks=False)]
+  for name in sorted(names,key=str.casefold):yield Path(p)/name
+  return
  for base,dirs,files in os.walk(p,followlinks=False):
   dirs[:]=sorted(d for d in dirs if not d.startswith(('.','$')) and not os.path.isjunction(os.path.join(base,d)))
   for name in sorted(files,key=str.casefold):
    if not name.startswith('.') and Path(name).suffix[1:].lower() in ext:yield Path(base)/name
-  if not deep:break
 
-def scan(q,ext,incoming,emit):
+def scan(q,ext,incoming,emit,valid=lambda:True):
+ token=q.get('scanKey')
  try:
-  files=list(photos(Path(q['path']),q.get('deep',False),ext))
-  if files:incoming.put(dict(op='scanned',files=files,origin=q['path']))
-  else:emit(scanFailed='没有找到可读照片，可尝试包含子文件夹')
- except OSError:emit(scanFailed='无法读取该文件夹，请检查存储卡')
+  files=[]
+  root=Path(q['path'])
+  # A browser selection always names one folder, including a card's DCIM root.
+  for f in photos(root,False,ext):
+   if not valid():return
+   files.append(f)
+  if not valid():return
+  if files:incoming.put(dict(op='scanned',files=files,origin=q['path'],scanKey=token))
+  else:emit(scanFailed='本层没有可读照片',scanKey=token)
+ except OSError:
+  if valid():emit(scanFailed='无法读取该文件夹，请检查存储卡',scanKey=token)

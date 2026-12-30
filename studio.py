@@ -1,6 +1,7 @@
 from photo import *
 from neural import Neural
-import hdr,displayinfo,naming,photoprint,sources
+import palette
+import hdr,displayinfo,naming,photoprint,sources,rolls,remote_edit
 from scene import genkey
 def pixels(a,gain,p):
  buf=np.empty((*a.shape[:2],4),np.uint16)
@@ -11,7 +12,7 @@ def pixels(a,gain,p):
 def source_gain(a,d,f,k,coords=None):
  aux=hdr.maps(f,k)
  if 'hdrgainmap' not in aux:return None
- opts={**d,'masks':[],'hdr':True,'synthetic':False,'strength':100,'fill':0,'compress':0}
+ opts={**d,'palette':None,'rollLook':None,'masks':[],'hdr':True,'synthetic':False,'strength':100,'fill':0,'compress':0}
  return hdr.finish(a.copy(),opts,aux,patch=coords)[1]
 def meter(a):
  x=a[::max(1,len(a)//320),::max(1,a.shape[1]//450)]
@@ -37,9 +38,9 @@ def stage_scene(k,d):
  return path
 
 import traceback,queue,tempfile,uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor,Future
 PID=str(os.getpid()); tmp=CACHE/('worker-'+PID);tmp.mkdir(exist_ok=True)
-ml=Neural(tmp);thumbs=ThreadPoolExecutor(2)
+ml=Neural(tmp);thumbs=ThreadPoolExecutor(4)
 cancel=threading.Event();busy=threading.Lock();printlock=threading.Lock()
 def emit(**msg):
  with printlock:print(json.dumps(msg),flush=True)
@@ -52,7 +53,7 @@ state=load();paths={};cache={};decode_lock=threading.Lock();samples={};ref=None;
 returnpath=Path(sys.argv[2]) if len(sys.argv)>2 and sys.argv[1]=='--return' else None
 default=HOME/'Output';default.mkdir(exist_ok=True)
 destination=Path(state.get('dest',default))
-receipts={}
+receipts={};online=remote_edit.Session()
 def save(keys):
  if returnpath:return
  import msvcrt
@@ -66,16 +67,35 @@ def save(keys):
    lock.seek(0);msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
 def genid(k):
  return CACHE/(PID+'-'+k+'.jpg')
-def thumbnail(k,f):
- p=CACHE/(k+'.jpg')
+def thumbnail(k,f,notify=True):
+ p=CACHE/(k+'-hd.jpg')
  try:
-  if not p.exists():jpg(thumb(f),p,83)
-  emit(thumb=k)
+  if not p.exists():jpg(thumb(f),p,91)
+  if notify:emit(thumb=k)
  except Exception:pass
-def add(files,replace=False,start=None,origin=''):
+# Mount new contact-sheet windows ahead of stale decode jobs.
+thumb_pending=set()
+thumb_guard=threading.Lock()
+def queue_thumb(key,f):
+ with thumb_guard:
+  if key in thumb_pending:return
+  thumb_pending.add(key)
+ def work():
+  try:
+   if paths.get(key)==f:thumbnail(key,f)
+  finally:
+   with thumb_guard:thumb_pending.discard(key)
+ thumbs.submit(work)
+
+scan_ticket=[None]
+def add(files,replace=False,start=None,origin='',resume=False,scan_key=None):
+ if origin and replace and not resume:
+  order=state.get(rolls.order_key(origin))
+  if order:files=rolls.ordered_files(files,order)
  items=[]
  staged={}
  for f in files:
+  if scan_key and scan_ticket[0]!=scan_key:return
   try:
    f=Path(f).absolute()
    if f.suffix.lower()[1:] not in EXT or not f.is_file() or f.name.startswith('.'):continue
@@ -89,27 +109,47 @@ def add(files,replace=False,start=None,origin=''):
    if k not in state and f.suffix.lower() in ('.jpg','.jpeg') and '-hdr' in f.stem.lower() and f.stat().st_size>0:
     with f.open('rb') as reader:head=reader.read(65536)
     if b'Item:Semantic="GainMap"' in head:initial=dict(hdr=True,fill=0,compress=0)
-   items.append(dict(id=k,name=f.name,file=str(f),d=initial,snaps=state.get('snaps-'+k,[]),thumb=(CACHE/(k+'.jpg')).exists()))
+   inherited=state.get('stock:'+str(f.parent).casefold())
+   if inherited and 'rollLook' not in initial:initial={**initial,'rollLook':inherited}
+   items.append(dict(id=k,name=f.name,file=str(f),locked=bool(state.get('lock-'+k)) and not returnpath,d=initial,snaps=state.get('snaps-'+k,[]),thumb=(CACHE/(k+'-hd.jpg')).exists()))
   except OSError:continue
- if not items:emit(error='没有找到新的可读照片');return
+ if scan_key and scan_ticket[0]!=scan_key:return
+ if not items:emit(error='没有找到新的可读照片',scanKey=scan_key);return
  if replace:paths.clear()
  paths.update(staged)
  if not returnpath:
   state['last']=[str(f) for f in paths.values()];save(['last'])
- emit(items=items,replace=replace,origin=origin,folder=str(paths[items[0]['id']].parent),select=start or items[0]['id'])
- for i in items:
+ emit(items=items,scanKey=scan_key,replace=replace,origin=origin,resume=resume,folder=str(paths[items[0]['id']].parent),select=start or items[0]['id'])
+ for i in (items if len(items)<=144 else items[:18]):
   if i['thumb']:continue
-  thumbs.submit(thumbnail,i['id'],paths[i['id']])
+  queue_thumb(i['id'],paths[i['id']])
+# Share one decode between the current view and a pending adjacent proof.
+# Do not lock during decoding: independent HEIC / RAW jobs can use other cores.
+inflight={}
 def full(k):
- with decode_lock:return _full(k)
-def _full(k):
  f=paths[k]
  if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
- if k not in cache:
+ with decode_lock:
+  if k in cache:
+   a=cache.pop(k);cache[k]=a
+   return a
+  pending=inflight.get(k)
+  if pending is None:inflight[k]=task=Future()
+ if pending is not None:return pending.result()
+ try:
   a=decode(f)
-  cache.clear();cache[k]=a
+  with decode_lock:
+   budget=1536*1024*1024
+   while cache and (len(cache)>=6 or sum(v.nbytes for v in cache.values())+a.nbytes>budget):
+    cache.pop(next(iter(cache)))
+   if a.nbytes<=budget:cache[k]=a
+  task.set_result(a)
   return a
- return cache[k]
+ except BaseException as e:
+  task.set_exception(e)
+  raise
+ finally:
+  with decode_lock:inflight.pop(k,None)
 def rect(a,d):
  h,w=a.shape[:2]
  n=128 if d.get('model')==5 else int(d.get('patch',384))
@@ -125,24 +165,87 @@ def blend(a,b,d):
 def aikey(k,d):
  return (k,*(d.get(x) for x in ('model','px','py','patch','rotation','flip','ratio','cx','cy','crop','steps','prompt','rsr','seed')))
 requests=queue.Queue()
+# Background proofs share the editor's develop path, without evicting its original.
+# Replacing the demand list cancels stale work at each expensive boundary.
+surface_workers=ThreadPoolExecutor(min(3,max(1,(os.cpu_count() or 4)//5)),thread_name_prefix='proof')
+crop_workers=ThreadPoolExecutor(1,thread_name_prefix='crop')
+surface_wanted=set()
+def proof_worker(q,f):
+ serial=q['serial'];k=q['id'];d=q['d']
+ def obsolete():return serial not in surface_wanted
+ if obsolete():return
+ try:
+  if not f or ident(f)!=k:raise ValueError('Source changed')
+  limit=max(768,min(4096,int(q['limit'])))
+  src=cache.get(k)
+  if src is None:raw=preview_region(f,d,limit)
+  if obsolete():return
+  if src is not None or raw is None:
+   if src is None:src=full(k)
+   if obsolete():return
+   raw=small(geometry(src,d,False),limit)
+   del src
+  scene=cached_scene(k,d)
+  a=process(scene_mix(raw,scene,d) if scene is not None else raw,d,False)
+  if obsolete():return
+  aux=hdr.maps(f,k)
+  b,gain=hdr.finish(a,d,aux)
+  if obsolete():return
+  # Released by the reader after the last chunk. Never reuse a name mid-read.
+  out=genid('proof'+str(serial)).with_suffix('.pix')
+  pixels(b,gain,out)
+  base=None
+  if q.get('fullFrame'):
+   base=genid('plain'+str(serial)).with_suffix('.pix')
+   pixels(raw,source_gain(raw,d,f,k),base)
+  emit(surface=serial,id=k,w=b.shape[1],h=b.shape[0],file=out.name,base=base and base.name)
+ except Exception as e:
+  if not obsolete():emit(surface=serial,id=k,failed=log(e))
+
+def demand_proofs(q):
+ global surface_wanted
+ surface_wanted=set(q['keep'])
+ for job in q['new']:
+  pool=crop_workers if job.get('fullFrame') else surface_workers
+  pool.submit(proof_worker,job,paths.get(job['id']))
+
 def previewloop():
- prev=None;big=None;original=None;bases={}
+ prev=None;big=None;stream=None;original=None;bases={};proxy=None
+ pre_mask_key=pre_mask=None
  while True:
   q=requests.get()
   while not requests.empty():q=requests.get()
   try:
    k=q['id'];d=q['d'];ticket=q['ticket'];t=time.monotonic()
-   if k!=prev:
-    f=paths[k];big=full(k);prev=k;original=small(big,2550)
-    emit(info=k,w=big.shape[1],h=big.shape[0],exif=metadata(f),stats=stats(original),**hdr.info(f,k))
+   if k==prev and big is None and stream is None:stream=large_source(paths[k])
+   if k!=prev or q.get("needInfo"):
+    f=paths[k]
+    if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
+    if k!=prev:
+     big=stream=prev=proxy=None;bases.clear();raw=a=b=gain=None
+     stream=large_source(f)
+     if stream is None:big=full(k)
+     prev=k
+    if stream is not None:
+     width,height=stream.width,stream.height
+     original=stream_pixels(stream,640)
+    else:
+     height,width=big.shape[:2];original=small(big,640)
+    palette.prime(k,original)
+    emit(info=k,w=width,h=height,exif=metadata(f),stats=stats(original),**hdr.info(f,k))
    scene=cached_scene(k,d)
    if q.get('detail'):
     if not requests.empty():continue
-    geo=geometry(big,d);H,W=geo.shape[:2]
-    n=min(max(int(q['n']),128),2048)
+    if stream is not None:
+     geo=stream_geometry(stream,d);W,H=geo.width,geo.height
+    else:
+     geo=geometry(big,d,False);H,W=geo.shape[:2]
+    n=min(max(int(q['n']),128),3072)
     x=min(max(0,int(q['x'])),max(W-n,0));y=min(max(0,int(q['y'])),max(H-n,0))
     coords=(W,H,x,y,n)
-    raw_tile=geo[y:y+n,x:x+n].copy();del geo
+    if stream is not None:raw_tile=stream_pixels(geo.crop(x,y,min(n,W-x),min(n,H-y)))
+    else:raw_tile=geo[y:y+n,x:x+n].copy()
+    del geo
     b=process(scene_mix(raw_tile,scene,d,coords) if scene is not None else raw_tile,d,patch=coords)
     b,gain=hdr.finish(b,d,hdr.maps(paths[k],k),q.get('overlay',-1),coords)
     if not requests.empty():continue
@@ -153,15 +256,42 @@ def previewloop():
     continue
    if not requests.empty():continue
    fast=q.get('fast',False);patch=q.get('zoomAI',False);key=aikey(k,d)
-   base=(k,key[5:11],fast,patch,key[:5] if patch else None)
+   limit=(832 if d.get('masks') or d.get('emulsion') or palette.options(d)[0] else 1024) if fast else min(4608,max(1600,int(q.get('limit',2880))))
+   base=(k,key[5:11],limit,patch,key[:5] if patch else None)
    if base in bases:
     raw,before,baseline_version,coords=bases[base]
    else:
     coords=None
-    if patch:
-     geo=geometry(big,d);coords=rect(geo,d);raw=region(geo,d);del geo
-    else:raw=small(geometry(original,d),820 if fast else 2140)
-    if len(bases)>=4:bases.pop(next(iter(bases)))
+    if fast and not patch:
+     # Pan/crop against a reusable 16-bit proxy. The trailing task always
+     # crops the source at native resolution before reducing it for display.
+     if proxy is None:
+      proxy=stream_pixels(stream,2176) if stream is not None else small(big,2176)
+     raw=small(geometry(proxy,d,False),limit)
+     if not raw.flags.c_contiguous:raw=np.ascontiguousarray(raw)
+    elif stream is not None:
+     geo=stream_geometry(stream,d);gw,gh=geo.width,geo.height
+     if patch:
+      n=128 if d.get('model')==5 else int(d.get('patch',384))
+      x=max(0,min(gw-n,int(d.get('px',.5)*gw)-n//2));y=max(0,min(gh-n,int(d.get('py',.5)*gh)-n//2))
+      coords=(gw,gh,x,y,n)
+      raw=stream_pixels(geo.crop(x,y,min(n,gw-x),min(n,gh-y)))
+     else:
+      cap=round(max(gh,gw)*((13500000 if limit>3840 else 9500000)/(gh*gw))**.5)
+      raw=stream_pixels(geo,min(limit,cap))
+     del geo
+     if not requests.empty():continue
+    elif patch:
+     geo=geometry(big,d,False);coords=rect(geo,d);raw=region(geo,d);del geo
+    else:
+     # Crop at sensor resolution. Bound working memory on square and panoramic files.
+     geo=geometry(big,d,False);gh,gw=geo.shape[:2]
+     cap=round(max(gh,gw)*((13500000 if limit>3840 else 9500000)/(gh*gw))**.5)
+     raw=small(geo,min(limit,cap));del geo
+     if not requests.empty():continue
+    while bases and (len(bases)>=4 or sum(b[0].nbytes for b in bases.values())>115000000):
+     evict=next((k0 for k0 in bases if k0[2]<=1100),next(iter(bases)))
+     bases.pop(evict)
     index=next(i for i in range(5) if genid('before'+str(i)).with_suffix('.pix') not in [b[1] for b in bases.values()])
     before=genid('before'+str(index))
     before=before.with_suffix('.pix');pixels(raw,source_gain(raw,d,paths[k],k,coords),before);baseline_version=ticket;bases[base]=raw,before,ticket,coords
@@ -172,13 +302,26 @@ def previewloop():
     a=blend(raw,b,d)
    elif not patch and scene is not None:a=scene_mix(raw,scene,d)
    else:a=raw
-   b=process(a,d,fast,coords if patch and d.get("model",-1)<3 else None)
+   # The HDR and local passes operate downstream. Moving a mask or adjusting
+   # its feather must not rerun film, denoise or global grading each time.
+   if fast and not patch and scene is None and (d.get('masks') or d.get('hdr')):
+    upstream={field:value for field,value in d.items() if field not in ('masks','hdr','strength','headroom','fill','compress','synthetic')}
+    stamp=(k,baseline_version,json.dumps(upstream,sort_keys=True,separators=(',',':')))
+    if stamp!=pre_mask_key:
+     pre_mask=process(a,d,True);pre_mask_key=stamp
+    b=pre_mask.copy()
+   else:b=process(a,d,fast,coords if patch and d.get("model",-1)<3 else None)
+   if not fast and not requests.empty():continue
    histogram=[]
    b,gain=hdr.finish(b,d,hdr.maps(paths[k],k),q.get("overlay",-1),coords if patch else None,preview=lambda c:histogram.extend(meter(c)))
-   if not fast and not requests.empty():continue
+   if not requests.empty() and (not fast or time.monotonic()-t<.025):continue
    after=genid('after'+str(ticket%5)).with_suffix('.pix');pixels(b,gain,after)
    emit(render=ticket,id=k,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=before.name,after=after.name,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.monotonic()-t)))
-  except Exception as e:emit(error=log(e),bad=q.get('ticket'))
+  except Exception as e:
+   prev=None
+   emit(error=log(e),bad=q.get('ticket'),tileError=bool(q.get('detail')))
+  finally:
+   stream=geo=None
 def ai(a,d,k,patch=False):
  model=int(d.get('model',-1))
  if model<0 or d.get('mix')==0:return a
@@ -213,7 +356,7 @@ def describe_photo(k,f,smart):
  title='';fallback=False
  if smart:
   try:
-   thumbpath=CACHE/(k+'.jpg')
+   thumbpath=CACHE/(k+'-hd.jpg')
    if not thumbpath.exists():jpg(thumb(f),thumbpath,88)
    if smart=='qwen':
     try:title=naming.scene_name(thumbpath)
@@ -278,7 +421,10 @@ def output(k,d,q,dest):
   finally:tmp.unlink(missing_ok=True)
   return path
  emit(stage='解码与构图',phase=1)
- a=geometry(full(k),d)
+ base=full(k)
+ if palette.options(d)[0]:palette.prime(k,base)
+ a=geometry(base,d)
+ del base
  if q.get('send'):pass
  else:
   scene=cached_scene(k,d)
@@ -333,7 +479,10 @@ def contacts(q,dest):
   def frame(item,size):
    if cancel.is_set():raise InterruptedError()
    k=item['id'];d=item['d']
-   raw=small(geometry(full(k),d),size)
+   base=full(k)
+   if palette.options(d)[0]:palette.prime(k,base)
+   raw=small(geometry(base,d),size)
+   del base
    scene=cached_scene(k,d)
    if scene is not None and d.get('mix',45)>0:raw=scene_mix(raw,scene,d)
    b=process(raw,d)
@@ -393,22 +542,108 @@ def run(q):
     except Exception as e:emit(failed=k,reason=log(e))
  except Exception as e:emit(error=log(e))
  finally:busy.release();emit(done=True,cancelled=cancel.is_set())
+strip_latest=[None]
+strip_pool=ThreadPoolExecutor(2)
+def strip_look(k,look,batch,cover=None):
+ try:
+  if not cover and batch!=strip_latest[0]:return
+  key=hashlib.blake2s(json.dumps(look,sort_keys=True).encode(),digest_size=8).hexdigest()
+  dst=CACHE/('grade-'+k+'-'+key+'.jpg')
+  if not dst.exists():
+   with Image.open(CACHE/(k+'-hd.jpg')) as im:
+    im.thumbnail((460,460))
+    a=convert(np.asarray(im.convert('RGB')).astype('uint16')*257,SRGB.tobytes())
+   if not cover and batch!=strip_latest[0]:return
+   b=process(a,{'rollLook':look},True)
+   if look.get('params',{}).get('palette'):palette.quick(b,{'rollLook':look},k)
+   if look.get('singlePalette'):palette.quick(b,{'palette':look['singlePalette']},k)
+   if not cover and batch!=strip_latest[0]:return
+   jpg(convert(b,P3,SRGB.tobytes()),dst,90)
+  if cover:emit(coverGraded=cover,token=batch,key=k,url=dst.name)
+  elif batch==strip_latest[0]:emit(stripBatch=batch,stripFrame=k,url=dst.name)
+ except Exception:pass
+look_latest=[None];color_latest=[None]
+look_reader=ThreadPoolExecutor(1)
+look_workers=ThreadPoolExecutor(3)
+color_worker=ThreadPoolExecutor(1)
+def color_pass(q):
+ try:
+  if color_latest[0]!=q['ticket']:return
+  # The GPU samples the same RGB cube as grade.dll, with blue along the X axis.
+  lut=make(q['d'],25)
+  if color_latest[0]!=q['ticket']:return
+  dest=genid('lut'+str(q['ticket']%4)).with_suffix('.pix')
+  rgba=np.ones((25,25,25,4),np.float16);rgba[:,:,:,:3]=lut
+  tmp_lut=dest.with_suffix('.lutpart');rgba.tofile(tmp_lut);os.replace(tmp_lut,dest)
+  emit(colorPass=q['ticket'],id=q['id'],lut=dest.name)
+ except Exception:pass
+def one_look(k,source,recipe,index,request,dest):
+ try:
+  if look_latest[0]!=request:return
+  if not dest.exists():
+   b=process(source,recipe,True)
+   if (recipe.get('hdr') or recipe.get('masks') or palette.options(recipe)[0]) and k in paths:b=hdr.finish(b,recipe,hdr.maps(paths[k],k))[0]
+   if look_latest[0]!=request:return
+   jpg(convert(b,P3,SRGB.tobytes()),dest,92)
+  if look_latest[0]==request:emit(lookReady=k,request=request,index=index,url=dest.name)
+ except Exception as e:log(e)
 def looks(q):
  try:
-  k=q['id']
-  src=small(full(k),260);urls=[]
+  k=q['id'];request=q['request'];todo=[]
+  if look_latest[0]!=request:return
+  options=q.get('source',{})
   for i,p in enumerate(q['presets']):
-   dest=CACHE/(k+'-film2-'+str(i)+'.jpg')
-   if not dest.exists():jpg(convert(process(src,p,True),P3,SRGB.tobytes()),dest)
-   urls.append(dest.name)
-  emit(looks=k,urls=urls)
- except Exception as e:emit(error=log(e))
+   p={**options,**p}
+   key=hashlib.blake2s(json.dumps(['v3',p],sort_keys=True).encode(),digest_size=8).hexdigest()
+   dest=CACHE/('look-'+k+'-'+key+'.jpg')
+   if dest.exists():emit(lookReady=k,request=request,index=i,url=dest.name)
+   else:todo.append((p,i,dest))
+  if not todo or look_latest[0]!=request:return
+  src=preview_region(paths[k],options,430)
+  if src is None:src=small(geometry(full(k),options,False),430)
+  scene=cached_scene(k,options)
+  if scene is not None:src=scene_mix(src,scene,options)
+  first=int(q.get('first',0))
+  todo.sort(key=lambda t:(not first<=t[1]<first+8,abs(t[1]-first)))
+  for p,i,dest in todo:
+   if look_latest[0]!=request:break
+   look_workers.submit(one_look,k,src,p,i,request,dest)
+ except Exception as e:log(e)
+def find_subject(k,f,mode,num):
+ try:
+  import darkroom
+  if mode not in ('face','autoSky','person'):raise ValueError('unknown subject')
+  z=darkroom.semantic(f,k,mode)
+  emit(matteReady=num,id=k,found=bool(np.count_nonzero(z>65)>8),kind=mode)
+ except Exception as e:
+  log(e);emit(matteReady=num,id=k,matteError=True,kind=mode)
+palette_serial=[0]
+def style_palette(k,f,serial,d):
+ try:
+  if serial!=palette_serial[0]:return
+  # The preview thread normally primes the original first.
+  with palette.styles_lock:primed=k in palette.sources
+  if not primed:
+   original=preview_region(f,{},640)
+   if original is None:original=small(full(k),640)
+   palette.prime(k,original)
+  if serial!=palette_serial[0]:return
+  result=palette.proofs(f,k,d)
+  if serial==palette_serial[0]:
+   emit(paletteProof=k,serial=serial,**result)
+ except Exception as e:
+  log(e);emit(paletteProof=k,serial=serial,failedProof=True)
 def handle(q):
  global destination
  op=q['op']
+ if op=='paletteProof':
+  palette_serial[0]=q['serial']
+  look_reader.submit(style_palette,q['id'],paths[q['id']],q['serial'],q.get('d',{}));return
+ if op=='findSubject':
+  fast_ui.submit(find_subject,q['id'],paths[q['id']],q['kind'],q['num']);return
  if op=='quit':
   if busy.locked():
-   cancel.set()
+   cancel.set();online.interrupt()
    def finish_close():
     with busy:incoming.put(dict(op='quit'))
    threading.Thread(target=finish_close,daemon=True).start()
@@ -418,8 +653,43 @@ def handle(q):
    try:primitive.unlink()
    except OSError:pass
   emit(quit=True)
+ elif op=='pickCube':fast_ui.submit(stocks.install,q['paths'],emit)
+ elif op=='connections':remote_edit.configuration(q,emit)
+ elif op=='cloudRun':
+  if returnpath or not busy.acquire(blocking=False):emit(cloudError='请等待当前操作完成');return
+  cancel.clear()
+  threading.Thread(target=online.generate,args=(q,dict(paths),full,cached_scene,scene_mix,cancel,busy,emit),daemon=True).start()
+ elif op=='cloudDrop':online.current=None
+ elif op=='continueCloud':
+  path=receipts.get(q.get('file'))
+  if busy.locked() or not path or not path.is_file():raise ValueError('无法打开新照片')
+  add([path],True)
+ elif op=='cloudSave':
+  try:
+   path=online.save(q,destination,unique,emit)
+   receipts[str(path)]=path
+   emit(cloudSaved=str(path))
+  except Exception:emit(cloudSaveError='保存失败，请检查输出文件夹')
+ elif op=='photoLock':
+  k=q['id'];flag='lock-'+k
+  if k not in paths or returnpath:emit(photoLock=k,lockError=True);return
+  old=state.get(flag,False);prev=state.get(k)
+  try:
+   state[flag]=bool(q['locked'])
+   # Materialize even an empty inherited look, so later roll changes cannot leak in.
+   state[k]={**(prev or {}),'rollLook':q.get('look')}
+   save([flag,k])
+   emit(photoLock=k,locked=state[flag])
+  except Exception:
+   state[flag]=old
+   if prev is None:state.pop(k,None)
+   else:state[k]=prev
+   emit(photoLock=k,lockError=True)
  elif op=='saveSet':
-  state.update(q['edits']);save(q['edits']);emit(savedSet=True)
+  changes=q['edits']
+  for key,edit in changes.items():
+   if state.get('lock-'+key):changes[key]={**state.get(key,{}),'rating':edit.get('rating',0)}
+  state.update(changes);save(changes);emit(savedSet=True)
  elif op=='snap':
   key='snaps-'+q['id']
   state[key]=q['snaps'][-12:];save([key]);emit(note='已保存本地快照')
@@ -428,30 +698,102 @@ def handle(q):
   (HOME/'validation'/'graphics.json').write_text(json.dumps(q.get('info',{}),ensure_ascii=False),'utf8')
  elif op=='init':
   emit(screens=displayinfo.outputs())
-  emit(init=True,dest=str(destination),back=bool(returnpath),films=[p.stem for p in FILM])
+  emit(init=True,customStocks=stocks.catalog(),recent=bool(state.get('last')),dest=str(destination),back=bool(returnpath),films=[p.stem for p in FILM])
   if returnpath:add([returnpath],True)
   elif len(sys.argv)>1 and Path(sys.argv[1]).is_file():add([sys.argv[1]],True)
-  else:
-   ff=[Path(p) for p in state.get('last',[]) if Path(p).is_file()]
-   if ff:add(ff,True)
+ elif op=='lastSession':
+  ff=[Path(p) for p in state.get('last',[]) if Path(p).is_file()]
+  if ff:add(ff,True,origin=str(ff[0].parent))
+  else:emit(scanFailed='找不到上次选片的文件')
+ elif op=='rollEnd':lane_pool.submit(rolls.roll_end,q,emit,thumbnail)
+ elif op=='joinWindow':
+  rolls.join_token=q['token']
+  if q.get('path'):lane_pool.submit(rolls.join_window,q,emit,thumbnail)
+ elif op=='laneWindow':fast_ui.submit(rolls.lane_window,q,emit,thumbnail,lane_pool)
  elif op in ('files','returned'):
-  if len(q['paths'])==1 and ident(q['paths'][0]) in paths:emit(select=ident(q['paths'][0]))
+  if q.get('loose'):add(q['paths'],True,origin=str(Path(q['paths'][0]).parent))
+  elif len(q['paths'])==1 and ident(q['paths'][0]) in paths:emit(select=ident(q['paths'][0]))
   else:add(q['paths'],start=ident(q['paths'][0]))
  elif op=='folder':
   if busy.locked():emit(note='待当前任务结束再切换文件夹');return
-  p=Path(q['paths'][0]);files=sorted(p.rglob('*') if q.get('deep') else p.iterdir())
-  if any(f.suffix.lower()[1:] in EXT and f.is_file() for f in files):add(files,True)
-  else:emit(error='此目录没有可用照片')
+  p=Path(q['paths'][0]);files=list(sources.photos(p,False,EXT))
+  if files:add(files,True,origin=str(p))
+  else:emit(emptyFolder=str(p))
  elif op=='inkPreview':fast_ui.submit(caption_preview,q,paths[q['id']])
+ elif op=='saveRollLook':
+  keys=[key for key in q['ids'] if not state.get('lock-'+key)]
+  if not keys or returnpath or any(k not in paths for k in keys):raise ValueError('请重新打开胶卷')
+  p=paths[keys[0]].parent
+  if any(paths[k].parent!=p for k in keys):raise ValueError('请选择同一胶卷的照片')
+  stock='stock:'+str(p).casefold()
+  changed={stock:q.get('look')} if q.get('managed') else {}
+  for k in keys:
+   item={**state.get(k,{})}
+   next_look=(q.get('restore') or {}).get(k,q.get('look'))
+   if next_look:item['rollLook']=next_look
+   else:item.pop('rollLook',None)
+   changed[k]=item
+  old={k:state.get(k) for k in changed}
+  state.update(changed)
+  try:save(changed)
+  except Exception:
+   for k,v in old.items():
+    if v is None:state.pop(k,None)
+    else:state[k]=v
+   raise
+  emit(rollLookSaved=q['token'])
+ elif op in ('pickRollFiles','pickRollFolder'):
+  fast_ui.submit(rolls.choose_sources,q,emit,lambda k,f:thumbs.submit(thumbnail,k,f),roll_picks)
+ elif op=='rolls':
+  rolls.merge_pairs=bool(q.get('pairs',False))
+  fast_ui.submit(rolls.library,emit,state=state)
+ elif op=='thumbWindow':
+  for k in q.get('ids',[])[:160]:
+   if k in paths:queue_thumb(k,paths[k])
+ elif op=='rollThumbs':
+  for k in q['ids']:
+   if k in paths:thumbs.submit(thumbnail,k,paths[k])
+ elif op=='rollTransfer':
+  if returnpath or busy.locked():emit(rollDone=True,issues=['请等待当前任务完成'],links=[]);return
+  keys=list(dict.fromkeys(q.get('ids',[])))
+  selection=roll_picks if q.get('picked') else paths
+  if any(k not in selection for k in keys) or (not keys and not q.get('create')):
+   emit(rollDone=True,issues=['请重新选择照片'],links=[]);return
+  entries=[(k,selection[k]) for k in keys]
+  busy.acquire();cancel.clear()
+  def report(**data):
+   if data.get('rollDone') and data['removed'] and not q.get('picked'):
+    for a,b,path in data['links']:
+     paths.pop(a,None);paths[b]=Path(path)
+    state['last']=[str(f) for f in paths.values()]
+    try:save(['last'])
+    except Exception as e:data['issues'].append(str(e))
+   emit(**data)
+  threading.Thread(target=rolls.transfer,args=(q,entries,report,cancel,busy,state,save),daemon=True).start()
  elif op=='sources':fast_ui.submit(sources.roots,emit)
  elif op=='browse':fast_ui.submit(sources.list_folder,q,EXT,emit)
  elif op=='loadDirectory':
   if busy.locked():emit(scanFailed='请先等待当前任务完成');return
-  fast_ui.submit(sources.scan,q,EXT,incoming,emit)
+  fast_ui.submit(sources.scan,q,EXT,incoming,emit,lambda:scan_ticket[0]==q.get('scanKey'))
  elif op=='scanned':
+  if q.get('scanKey')!=scan_ticket[0]:return
   if busy.locked():emit(note='处理任务进行中，请稍后导入');return
-  add(q['files'],True,origin=q['origin'])
- elif op=='looks':thumbs.submit(looks,q)
+  add(q['files'],True,origin=q['origin'],scan_key=q.get('scanKey'))
+ elif op=='looks':
+  look_latest[0]=q['request']
+  look_reader.submit(looks,q)
+ elif op=='coverGrade':
+  key=q.get('id','')
+  look=state.get('stock:'+q['path'].casefold())
+  if look and len(key)==20 and all(c in '0123456789abcdef' for c in key):
+   strip_pool.submit(strip_look,key,look,q['token'],q['path'])
+ elif op=='stripLooks':
+  strip_latest[0]=q['batch']
+  for k,look in q['recipes'].items():
+   if k in paths:strip_pool.submit(strip_look,k,look,q['batch'])
+ elif op=='colorPass':
+  color_latest[0]=q['ticket']
+  color_worker.submit(color_pass,q)
  elif op=='edit':state.update(q['edits']);save(q['edits'])
  elif op=='namePreview':
   k=q['id'];thumbs.submit(name_preview,k,paths[k],q.get('smart'),q['request'])
@@ -475,8 +817,13 @@ def handle(q):
   args=[str(RR)];k=q.get('id')
   if k in paths:args.append(str(paths[k]))
   subprocess.Popen(args,cwd=RR.parent)
+ elif op=='surfaces':demand_proofs(q)
+ elif op=='releaseProof':
+  for prefix in ('proof','plain'):
+   try:genid(prefix+str(int(q['serial']))).with_suffix('.pix').unlink(missing_ok=True)
+   except OSError:pass
  elif op=='preview':requests.put(q)
- elif op=='cancel':cancel.set()
+ elif op=='cancel':cancel.set();online.interrupt()
  elif op in ('patch','scene','export','reference','rr'):
   if not busy.acquire(blocking=False):emit(note='上一项任务仍在运行');return
   cancel.clear();emit(stage='准备处理',started=True)
@@ -487,11 +834,16 @@ def idle():
   time.sleep(10)
   if time.monotonic()-ml.last>180 and (ml.proc or ml.model) and not busy.locked():
    with ml.lock:ml.release()
+roll_picks={}
+lane_pool=ThreadPoolExecutor(2)
 fast_ui=ThreadPoolExecutor(3)
 incoming=queue.Queue()
 def read():
  for s in sys.stdin:
-  try:incoming.put(json.loads(s))
+  try:
+   msg=json.loads(s)
+   if msg.get('op')=='loadDirectory':scan_ticket[0]=msg.get('scanKey')
+   incoming.put(msg)
   except ValueError:pass
  incoming.put(None)
 if __name__=='__main__':
@@ -499,3 +851,4 @@ if __name__=='__main__':
  while (q:=incoming.get()) is not None:
   try:handle(q)
   except Exception as e:emit(error=log(e))
+

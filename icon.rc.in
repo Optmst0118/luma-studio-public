@@ -1,0 +1,27 @@
+1 ICON "src/Luma.ico"
+1 VERSIONINFO
+FILEVERSION @TUPLE@
+PRODUCTVERSION @TUPLE@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "Luma @LABEL@\0"
+   VALUE "FileVersion", "@FILE@\0"
+   VALUE "ProductName", "Luma\0"
+   VALUE "ProductVersion", "@LABEL@\0"
+   VALUE "InternalName", "Luma\0"
+   VALUE "OriginalFilename", "Luma.exe\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0409, 1200
+ END
+END

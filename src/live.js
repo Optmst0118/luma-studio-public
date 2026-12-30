@@ -1,0 +1,357 @@
+// The print deck and crop tool use the editor's developed, oriented P3 frames.
+// Signatures include all adjustments and masks. Never cache by file id alone.
+let proofSerialNo=0,proofPlan=0,proofPlanKey='',cropAsset=null,cropRAF=0,cropIntent=null
+const surfaceJobs=new Map(),developedFrames=new Map(),surfaceErrors=new Map()
+const fullGeometry=opts=>({...opts,crop:0,cx:0,cy:0,ratio:0})
+const signatureFor=(f,params=f.d)=>f.id+'|'+JSON.stringify(params)
+function warmSurfaces(){
+ if(proofPlan)return
+ proofPlan=requestAnimationFrame(()=>{
+  proofPlan=0
+  const editing=room==='edit',paper=room==='print'||room==='output'
+  const center=active(),requested=new Map(),add=(f,limit,fullFrame=false)=>{
+   if(!f)return
+   const params=fullFrame?fullGeometry(f.d):f.d,key=signatureFor(f,params)+(fullFrame?'|full':'')
+   const stored=fullFrame?cropAsset:developedFrames.get(f.id)
+   if(stored?.key===key&&stored.limit>=limit)return
+   if((surfaceErrors.get(key)||0)>performance.now())return
+   if(!requested.has(key))requested.set(key,{id:f.id,d:params,key,limit,fullFrame})
+  }
+  if(center&&!overview&&(editing||paper)){
+   const size=Math.min(3072,Math.max(2304,Math.ceil(Math.max(canvas.clientHeight,canvas.clientWidth)*devicePixelRatio*1.35/256)*256))
+   if(editing&&panel===3&&!aiMode){
+    const limit=Math.min(previewLimit(),3584)
+    if(!cropAsset||cropAsset.key!==signatureFor(center,fullGeometry(d))+'|full')add(center,limit,true)
+   }
+   if(sheetVisible()&&contactMode){
+    const n=+$('perPage').value
+    for(const f of sheetRows().slice(sheetIndex*n,(sheetIndex+1)*n))add(f,1280)
+   }else if($('showSides').checked||editing){
+    const i=sequence.indexOf(center)
+    for(const dir of [1,-1])add(adjacent(sequence,i,dir),size)
+    if(paper)for(const key of deckKeys)if(key!==id)add(recordsById.get(key),1280)
+   }
+  }
+  const fresh=[],keep=[]
+  for(const [serial,job] of surfaceJobs){
+   const demand=requested.get(job.key)
+   // A selected neighbour may still be decoding. Reuse its in-flight proof.
+   if((demand&&demand.limit<=job.limit)||(!job.fullFrame&&paper&&center?.id===job.id&&refreshProof&&signatureFor(center)===job.key)){
+    keep.push(serial);requested.delete(job.key)
+   }else{surfaceJobs.delete(serial);job.abort?.abort()}
+  }
+  for(const job of requested.values()){
+   const serial=++proofSerialNo
+   surfaceJobs.set(serial,job);keep.push(serial)
+   fresh.push({id:job.id,d:job.d,serial,limit:job.limit,fullFrame:job.fullFrame})
+  }
+  const token=keep.join(',')
+  if(token!==proofPlanKey){send({op:'surfaces',new:fresh,keep});proofPlanKey=token}
+ })
+}
+function rememberProof(f,image,limit,key=signatureFor(f)){
+ const old=developedFrames.get(f.id)
+ if(old?.key===key&&old.limit>limit)return
+ developedFrames.delete(f.id);developedFrames.set(f.id,{image,limit,key})
+ let area=0
+ for(const [id,p] of [...developedFrames].reverse()){
+  area+=p.image.width*p.image.height
+  if(area>56000000||developedFrames.size>16&&area>45000000)developedFrames.delete(id)
+ }
+ while(developedFrames.size>16)developedFrames.delete(developedFrames.keys().next().value)
+}
+function developedPhoto(f){
+ const p=developedFrames.get(f.id)
+ return p?.key===signatureFor(f)?p.image:null
+}
+async function receiveSurface(v){
+ const job=surfaceJobs.get(v.surface)
+ try{
+  if(!job||v.id!==job.id)return
+  if(v.failed)throw Error(v.failed)
+  job.abort=new AbortController()
+  const load=name=>readFrame(name+'?proof='+v.surface,v.w,v.h,job.abort.signal)
+  const [bytes,orig]=await Promise.all([load(v.file),v.base?load(v.base):null])
+  if(!surfaceJobs.has(v.surface))return
+  const f=recordsById.get(v.id)
+  if(!f)return
+  if(job.fullFrame){
+   if(room!=='edit'||panel!==3||id!==v.id||signatureFor(f,fullGeometry(d))+'|full'!==job.key)return
+   installCropAsset({bytes,orig,W:v.w,H:v.h,key:job.key,limit:job.limit})
+   return
+  }
+  if(job.key!==signatureFor(f))return
+  rememberProof(f,p3Surface({bytes,W:v.w,H:v.h}),job.limit,job.key)
+  if(id===v.id&&refreshProof&&sheetVisible())previewOnPaper(f)
+  if(sheetVisible()&&contactMode)contactPaint.get(v.id)?.(developedPhoto(f))
+  else if(deckKeys.has(v.id))queueWings()
+ }catch(err){
+  if(job&&err?.name!=='AbortError'){
+   if(surfaceErrors.size>20)surfaceErrors.clear()
+   surfaceErrors.set(job.key,performance.now()+12000)
+  }
+ }finally{
+  surfaceJobs.delete(v.surface)
+  if(v.file)send({op:'releaseProof',serial:v.surface})
+ }
+}
+function installCropAsset(asset){
+ cropAsset=asset
+ // Prime these two textures only once. Motion subsequently changes one matrix.
+ if(panel!==3||room!=='edit')return
+ const layer=$('cropLive')
+ try{
+  paintFrame('cropPlain',asset.orig,asset.W,asset.H,!!d.hdr)
+  paintFrame('cropGrade',asset.bytes,asset.W,asset.H,!!d.hdr)
+  if(cropIntent)moveCrop()
+ }catch{cropAsset=null;layer.hidden=true}
+}
+function freeCrop(){
+ stopCrop()
+ cropAsset=null
+ for(const name of ['cropGrade','cropPlain']){
+  const c=$(name)
+  if(c._setup){const ctx=c.getContext('webgpu');ctx._frame?.destroy();ctx._frame=ctx._last=null}
+  c._pixels=null;c.width=c.height=1
+ }
+}
+function stopCrop(){
+ cancelAnimationFrame(cropRAF);cropRAF=0;cropIntent=null
+ $('cropLive').hidden=true
+ img.classList.remove('cropping')
+}
+function prepareCrop(){
+ if(panel!==3||room!=='edit'||!id)return
+ const key=signatureFor(active(),fullGeometry(d))+'|full'
+ if(cropAsset?.key===key)return
+ if(cropAsset)freeCrop()
+ if(sampleBuffer&&seq===ticket&&!lastFast&&renderedId===id&&!d.crop&&!d.ratio&&$('orig')._pixels&&overlay===-1&&!whole){
+  installCropAsset({...sampleBuffer,key,limit:Math.max(sampleBuffer.W,sampleBuffer.H),orig:$('orig')._pixels})
+ }
+ warmSurfaces()
+}
+function liveCrop(){
+ if(room!=='edit'||panel!==3||!id||aiMode)return false
+ if(cropIntent)cropIntent.baseline=ticket
+ if(!cropIntent){
+  prepareCrop()
+  cropIntent={id,baseline:ticket}
+  clearDetail()
+  if(!cropAsset){
+   const f=active(),photo=preparedPhoto({...f,d:fullGeometry(d)})
+   if(usable(photo)){
+    const c=$('cropProxy')
+    c.width=photo.naturalWidth||photo.width;c.height=photo.naturalHeight||photo.height
+    c.getContext('2d',{colorSpace:'display-p3'}).drawImage(photo,0,0)
+    cropIntent.proxy=true
+   }
+  }
+ }
+ if(!cropRAF)cropRAF=requestAnimationFrame(moveCrop)
+ return true
+}
+function moveCrop(){
+ cropRAF=0
+ if(!cropIntent||cropIntent.id!==id||room!=='edit')return
+ const layer=$('cropLive'),[W,H]=outputSize(false)
+ const label=$('cropDims')
+ if(label)label.textContent=W+' × '+H
+ txt('zoom',Math.round(w*z/W*100)+'%')
+ if(!cropAsset&&!cropIntent.proxy)return
+ const file=active()
+ let sw=file.w||cropAsset?.W,sh=file.h||cropAsset?.H
+ if(!sw||!sh)return
+ if(file.w&&d.rotation%2)[sw,sh]=[sh,sw]
+ const x=(sw-W)*((d.cx||0)+100)/200,y=(sh-H)*((d.cy||0)+100)/200
+ const sx=sw/W,sy=sh/H
+ const view=layer.firstElementChild
+ view.style.transform='translate3d('+(-100*x/W)+'%,'+(-100*y/H)+'%,0) scale('+sx+','+sy+')'
+ $('cropProxy').hidden=!!cropAsset
+ $('cropGrade').hidden=!cropAsset||peek
+ $('cropPlain').hidden=!cropAsset
+ $('cropGrade').style.clipPath=split?'inset(0 0 0 '+(100*(x+W*parseFloat($('divider').style.left||50)/100)/sw)+'%)':''
+ layer.hidden=false;img.classList.add('cropping')
+}
+function endCropOnFrame(t){
+ if(cropIntent&&t===ticket&&t>cropIntent.baseline)stopCrop()
+}
+
+
+// Treat a drag as one edit. Use the thumb's actual travel rather than the
+// element's border box. Native arrow keys still work without a pointer.
+function trackRange(r,n,key){
+ const nativeStep=+r.step||1
+ const fine=['crop','cx','cy'].includes(key)?0.01:Math.min(nativeStep,.1)
+ const continuous=!['steps','seed','patch','genSize','model','film','preset','paper','up','amountSteps'].includes(key)
+ if(!continuous)return
+ r.step=n.step=String(fine)
+ let tracking=null
+ const write=value=>{
+  const before=r.value
+  r.value=String(cap(value,+r.min,+r.max))
+  if(before!==r.value)r.dispatchEvent(new Event('input',{bubbles:true}))
+ }
+ const move=e=>{
+  const q=tracking
+  if(!q||e.pointerId!==q.pid)return
+  const p=e.getCoalescedEvents?.()?.at(-1)||e
+  const delta=(p.clientX-q.x)*q.factor*(e.shiftKey?.1:1)
+  q.value=cap(q.value+delta,+r.min,+r.max);q.x=p.clientX;write(q.value)
+ }
+ const end=e=>{
+  if(tracking&&e.pointerId===tracking.pid){
+   if(e.type==='pointerup')move(e)
+   tracking=null;r.onchange()
+  }
+ }
+ r.addEventListener('pointerdown',e=>{
+  if(e.button||tracking||r.disabled||!e.isPrimary)return
+  e.preventDefault();r.focus({preventScroll:true})
+  const b=getBox(r),size=parseFloat(getComputedStyle(r).getPropertyValue('--thumb'))||12
+  const factor=(r.max-r.min)/Math.max(1,b.width-size)
+  const value=+r.min+(e.clientX-b.left-size/2)*factor
+  const near=Math.abs(value-r.value)<=size*factor*.55
+  tracking={pid:e.pointerId,x:e.clientX,factor,value:near?+r.value:value}
+  r.setPointerCapture(e.pointerId)
+  if(!near)write(value)
+ })
+ r.addEventListener('pointermove',move)
+ for(const name of ['pointerup','pointercancel','lostpointercapture'])r.addEventListener(name,end)
+ r.addEventListener('keydown',e=>{
+  const dir={ArrowLeft:-1,ArrowRight:1,ArrowUp:1,ArrowDown:-1}[e.key]
+  if(!dir||e.ctrlKey||e.altKey||e.metaKey)return
+  e.preventDefault();e.stopPropagation()
+  write(+r.value+dir*(e.shiftKey?fine:nativeStep))
+ })
+ r.addEventListener('keyup',e=>{if(e.key.startsWith('Arrow'))r.onchange()})
+ r.addEventListener('blur',()=>{if(!tracking)r.onchange()})
+}
+
+
+// A direct, texture-resident path for the interactive develop pass. Equations
+// follow photo.color_table / process. The authoritative pass is still RGB16.
+let liveGPU=null,frameGeometry=''
+function geometryKey(opts){
+ return [opts.rotation||0,!!opts.flip,opts.crop||0,opts.ratio||0,opts.cx||0,opts.cy||0].join('/')
+}
+async function primeLiveGPU(gpu){
+ if(!gpu)return
+ try{
+  const shader=gpu.createShaderModule({code:`
+   @vertex fn vs(@builtin(vertex_index) n:u32)->@builtin(position) vec4f{
+    let xy=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    return vec4f(xy[n],0.,1.);
+   }
+   struct Params{wb:vec4f,zone:vec4f,light:vec4f,color:vec4f,edge:vec4f,shade:vec4f,mid:vec4f,lit:vec4f,hdr:vec4f}
+   @group(0) @binding(0) var photo:texture_2d<u32>;
+   @group(0) @binding(1) var<uniform> u:Params;
+   @group(0) @binding(2) var<storage,read> curve:array<f32>;
+   fn applyCurve(c:f32,offset:u32)->f32{
+    let f=clamp(c,0.,1.)*4095.;
+    let i=min(4094u,u32(f));
+    return mix(curve[offset+i],curve[offset+i+1u],f-f32(i));
+   }
+   fn cube3(x:f32)->f32{return x*x*x;}
+   fn pow4(x:f32)->f32{return x*x*x*x;}
+   @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f{
+    let pix=vec4f(textureLoad(photo,vec2i(p.xy),0))/65535.;
+    let Y=vec3f(.2289746,.6917385,.0792869);
+    var a=pix.rgb*u.wb.xyz;
+    let y=clamp(dot(a,Y),0.,1.);
+    let m=1.-y;
+    var g=(u.zone.x*cube3(m)+u.zone.y*cube3(y))*y*m*2.7;
+    g+=u.zone.z*cube3(4.*y*m)*.27+u.zone.w*pow4(y)*.22+u.light.x*pow4(m)*.16;
+    g+=(u.light.y*.9+u.light.z*.45)*(y-.46)*(1.-(y-.5)*(y-.5)*3.2)-u.light.z*.045;
+    a+=vec3f(g);
+    let chroma=clamp(max(a.r,max(a.g,a.b))-min(a.r,min(a.g,a.b)),0.,1.);
+    a+=(a-vec3f(dot(a,vec3f(1./3.))))*(u.color.x+u.color.y*(1.-chroma)*.9);
+    let level=clamp(dot(a,Y),0.,1.);
+    let t=clamp(level+u.color.z*.28,0.,1.);
+    let band=1.-abs(t*2.-1.);
+    let zones=band*band;
+    a+=((u.shade.rgb*(1.-t)+u.lit.rgb*t)*(1.-zones)+u.mid.rgb*zones)*(.32*sqrt(4.*level*(1.-level)));
+    a=clamp(a+(vec3f(.11)-a*.1)*u.light.w,vec3f(0.),vec3f(1.));
+    if(u.edge.w>0.){a=vec3f(applyCurve(a.r,0u),applyCurve(a.g,4096u),applyCurve(a.b,8192u));}
+    let coord=(p.xy-vec2f(.5))/max(vec2f(textureDimensions(photo))-vec2f(1.),vec2f(1.))*2.-vec2f(1.);
+    let radius=clamp((dot(coord,coord)-u.edge.y)/(1.-u.edge.y*.5),0.,2.);
+    var c=clamp(a*(1.-pow(radius,u.edge.z)*u.edge.x),vec3f(0.),vec3f(1.));
+    let lum=dot(c,Y);
+    let gain=min(4.,u.hdr.x*select(pix.a*4.,smoothstep(.42,.98,lum)*u.hdr.y,u.hdr.y>0.));
+    let sc=1.+u.hdr.w*(1.-lum)*(1.-lum)*1.7+u.hdr.z*(.105*gain-.215*cube3(lum));
+    c=clamp(c*sc,vec3f(0.),vec3f(1.));
+    let lin=select(pow((c+.055)/1.055,vec3f(2.4)),c/12.92,c<=vec3f(.04045));
+    let value=lin*exp2(gain*u.wb.w);
+    return vec4f(select(1.055*pow(value,vec3f(1./2.4))-.055,12.92*value,value<=vec3f(.0031308)),1.);
+   }`})
+  const pipe=await gpu.createRenderPipelineAsync({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba16float'}]}})
+  if(device!==gpu)return
+  liveGPU={gpu,pipe,curves:gpu.createBuffer({size:49152,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST}),buffer:gpu.createBuffer({size:144,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
+ }catch(e){console.warn('Interactive shader',e)}
+}
+function zoneColor(k,def){
+ const hue=(d[k+'Hue']??def)/60,power=(d[k+'Chroma']||0)*.01
+ const rgb=[0,4,2].map(n=>cap(Math.abs((hue+n)%6-3)-1))
+ const y=rgb[0]*.2289746+rgb[1]*.6917385+rgb[2]*.0792869
+ return [...rgb.map(c=>(c-y)*power),0]
+}
+function liveGrade(){
+ const g=liveGPU,orig=$('orig'),target=$('out')
+ if(!g||!device||g.gpu!==device||!$('gpuPreview').checked||![0,5,7].includes(panel)||room!=='edit'||renderedId!==id||
+    !orig._setup||!target._setup||!orig._pixels||resetView||frameGeometry!==geometryKey(d)||whole||aiMode||overlay!==-1||inspectExposure||gamutWarning||
+    d.rollLook||d.film&&d.amount||d.stats&&d.match||d.masks?.length||d.palette||d.emulsion||
+    ['grain','glow','sharp','noise','clarity','texture','chromaNoise','green','orange','blue'].some(k=>d[k])||
+    Object.keys(d).some(k=>k.startsWith('hsl')&&d[k]))return false
+ try{
+  const src=orig.getContext('webgpu')._frame
+  if(!src||src.width!==target.width||src.height!==target.height)return false
+  if(g.source!==src){
+   g.bind=device.createBindGroup({layout:g.pipe.getBindGroupLayout(0),entries:[{binding:0,resource:src.createView()},{binding:1,resource:{buffer:g.buffer}},{binding:2,resource:{buffer:g.curves}}]})
+   g.source=src
+  }
+  if(d.curves)refreshCurves(g)
+  const v=k=>(d[k]||0)*.01,ev=(d.ev||0)/2.2,a=v('warm')*.22,b=v('tint')
+  const feather=1.6*2**((50-(d.vFeather??50))/39)
+  const data=new Float32Array([
+   2**(ev+a+b*.06),2**(ev-b*.15),2**(ev-a+b*.04),extended&&d.hdr?1:0,
+   v('shadow'),v('high'),v('mid'),v('white'),v('black'),v('contrast'),v('haze'),v('fade'),
+   v('sat'),v('vib'),v('colorBalance'),0,v('vignette')*.2*2**(1.6-feather),((d.vCenter??50)-50)*.012,feather,d.curves?1:0,
+   ...zoneColor('sh',215),...zoneColor('md',35),...zoneColor('hi',48),
+   d.hdr?(d.strength??100)/100:0,d.synthetic||!(active()?.peak>1)?(d.headroom??1.5):0,
+   d.hdr?(d.compress??42)/100:0,d.hdr?(d.fill??18)/100:0
+  ])
+  device.queue.writeBuffer(g.buffer,0,data)
+  const encoder=device.createCommandEncoder()
+  const pass=encoder.beginRenderPass({colorAttachments:[{view:target.getContext('webgpu').getCurrentTexture().createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]})
+  pass.setPipeline(g.pipe);pass.setBindGroup(0,g.bind);pass.draw(3);pass.end()
+  device.queue.submit([encoder.finish()])
+  txt('perf','GPU');return true
+ }catch(e){liveGPU=null;return false}
+}
+
+// The same monotone Hermite tangents as the curve editor and final renderer.
+function curveSampler(points){
+ if(!points?.length)return x=>x
+ const slopes=points.slice(1).map(([x,y],i)=>(y-points[i][1])/(x-points[i][0]))
+ const tangents=points.map((_,i)=>{
+  const l=slopes[i-1],r=slopes[i]
+  return !i?r:i===points.length-1?l:l*r>0?2*l*r/(l+r):0
+ })
+ return x=>{
+  let i=0
+  while(i<points.length-2&&x>points[i+1][0])i++
+  const a=points[i],b=points[i+1],step=b[0]-a[0],t=cap((x-a[0])/step)
+  return a[1]+(b[1]-a[1])*t*t*(3-2*t)+step*t*(1-t)*((1-t)*tangents[i]-t*tangents[i+1])
+ }
+}
+function refreshCurves(g){
+ const key=JSON.stringify(d.curves)
+ if(key===g.curveKey)return
+ const table=new Float32Array(4096*3),master=curveSampler(d.curves.rgb)
+ const channels=['r','g','b'].map(k=>curveSampler(d.curves[k]))
+ for(let i=0;i<4096;i++){
+  const y=master(i/4095)
+  for(let n=0;n<3;n++)table[n*4096+i]=cap(channels[n](y))
+ }
+ device.queue.writeBuffer(g.curves,0,table);g.curveKey=key
+}
+

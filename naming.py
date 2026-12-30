@@ -1,11 +1,11 @@
-import os,time,base64,datetime,http.client,json,re,threading
+import time,base64,datetime,http.client,json,re,threading
 from PIL import Image
 from io import BytesIO
 from pathlib import Path
 
 lock=threading.Lock()
 retry={}
-model=os.environ.get('LUMA_OLLAMA_MODEL','orcarouter/Qwen3.8-27B-Uncensored:q3_K_M')
+model='orcarouter/Qwen3.8-27B-Uncensored:q3_K_M'
 
 def capture(f):
  try:

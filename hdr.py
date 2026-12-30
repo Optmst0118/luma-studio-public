@@ -1,4 +1,5 @@
 from photo import *
+import darkroom,palette
 from functools import lru_cache
 def jpeg_gain(f):
  # Single-channel SDR-base JPEGs with a second gain-map JPEG, as written by packhdr.
@@ -20,13 +21,15 @@ def jpeg_gain(f):
   return dict(hdrgainmap=np.array(im),headroom=2**value,ultra=True)
 @lru_cache(3)
 def maps(f,k):
+ return dict(_source=(f,k),**load_maps(f,k))
+def load_maps(f,k):
  fp=CACHE/(k+'-pq.npy')
  if fp.is_file():
   plane=np.load(fp,allow_pickle=False)
   return dict(hdrgainmap=plane,headroom=2**float(plane.max()),pq=True)
  if f.suffix.lower() in ('.jpg','.jpeg'):
   try:return jpeg_gain(f)
-  except (ValueError,OSError,OverflowError):return {}
+  except (ValueError,OSError,OverflowError,Image.DecompressionBombError):return {}
  if f.suffix.lower() not in ('.heic','.heif'):return {}
  target=CACHE/(k+'-aux.npz')
  if not target.exists():
@@ -66,7 +69,12 @@ def mask(m,y,aux,d,patch,rgb=None):
   sx=w/min(n,u);sy=h/min(n,v)
   X=(X*max(0,min(n,u)-1)+x)/max(1,u-1)
   Y=(Y*max(0,min(n,v)-1)+y0)/max(1,v-1)
- if typ=='sky':
+ if typ in ('face','person','autoSky'):
+  raster=darkroom.semantic(*aux['_source'],typ)
+  z=map_to(raster,d,w,h,patch)
+  if soft>.02:z=darkroom.soft_blur(z,min(w,h)*soft*.009)
+  z=smooth((z-level)*1.28+.5)
+ elif typ=='sky':
   if 'semanticskymatte' not in aux:raise ValueError('该文件无 Apple 天空蒙版，请改用线性渐变')
   z=map_to(aux['semanticskymatte'],d,w,h,patch)
  elif typ=='gain':
@@ -88,23 +96,26 @@ def mask(m,y,aux,d,patch,rgb=None):
   R=np.sqrt(((X-m.get('x',50)*.01)*u/min(v,u))**2+((Y-m.get('y',50)*.01)*v/min(v,u))**2)
   z=smooth((level-R)/soft+.5)
  elif typ=='brush':
-  if patch:
-   # Rasterize the same geometry before cropping so strokes crossing an
-   # inspection boundary retain their feather and endpoints.
-   z=mask({**m,'invert':False},np.broadcast_to(np.float32(0),(v,u)),aux,d,None)
-   z=cv2.resize(z[y0:y0+n,x:x+n],(w,h))
-   return 1-z if m.get('invert') else z
-  z=np.zeros_like(y)
-  for s in m.get('strokes',[]):
-   pts=np.asarray([[(i*u-x)*sx,(j*v-y0)*sy] for i,j in s['pts']],np.int32)
-   r=max(1,round(min(u,v)*sx*s['r']/100))
-   if len(pts)>1:cv2.polylines(z,[pts],False,s['v'],2*r)
-   elif len(pts):cv2.circle(z,pts[0],r,s['v'],-1)
-  sigma=max(.6,min(u,v)*sx*soft*.015)
-  step=max(1,int(sigma/4))
-  if step>1:z=cv2.resize(z,(w//step,h//step),interpolation=cv2.INTER_AREA)
-  z=cv2.GaussianBlur(z,(0,0),sigma/step)
-  if step>1:z=cv2.resize(z,(w,h))
+  if any('flow' in stroke for stroke in m.get('strokes',[])):
+   z=darkroom.painted(w,h,m['strokes'],m.get('soft',45),patch)[0]
+  else:
+   if patch:
+    # Rasterize the same geometry before cropping so strokes crossing an
+    # inspection boundary retain their feather and endpoints.
+    z=mask({**m,'invert':False},np.broadcast_to(np.float32(0),(v,u)),aux,d,None)
+    z=cv2.resize(z[y0:y0+n,x:x+n],(w,h))
+    return 1-z if m.get('invert') else z
+   z=np.zeros_like(y)
+   for s in m.get('strokes',[]):
+    pts=np.asarray([[(i*u-x)*sx,(j*v-y0)*sy] for i,j in s['pts']],np.int32)
+    r=max(1,round(min(u,v)*sx*s['r']/100))
+    if len(pts)>1:cv2.polylines(z,[pts],False,s['v'],2*r)
+    elif len(pts):cv2.circle(z,pts[0],r,s['v'],-1)
+   sigma=max(.6,min(u,v)*sx*soft*.015)
+   step=max(1,int(sigma/4))
+   if step>1:z=cv2.resize(z,(w//step,h//step),interpolation=cv2.INTER_AREA)
+   z=cv2.GaussianBlur(z,(0,0),sigma/step)
+   if step>1:z=cv2.resize(z,(w,h))
  else:
   theta=math.radians(m.get('angle',0))
   z=smooth((level-.5-(Y-.5)*math.cos(theta)-(X-.5)*math.sin(theta))/soft+.5)
@@ -117,6 +128,7 @@ def local(a,w,mode,x=0,y=0,z=0):
  w=np.ascontiguousarray(w,dtype=np.float32)
  dll.local(a.ctypes.data,w.ctypes.data,w.size,mode,x,y,z)
 def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None):
+ if palette.options(d)[0]:palette.apply_styles(a,d,aux,patch)
  layers=d.get('masks',[])
  if not layers and not d.get('hdr') and not hdr:return a,None
  h,w=a.shape[:2]
@@ -129,8 +141,11 @@ def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None):
    # Positive and negative brush strokes refine a selection even on automatic masks.
    if m.get('touches'):
     brush=dict(type='brush',soft=m.get('brushSoft',40),strokes=m['touches'])
-    paint=mask(brush,y,aux,d,patch)
-    cov=mask({**brush,'strokes':[{**s,'v':1} for s in m['touches']]},y,aux,d,patch)
+    if any('flow' in s for s in m['touches']):
+     paint,cov=darkroom.painted(w,h,m['touches'],m.get('brushSoft',40),patch)
+    else:
+     paint=mask(brush,y,aux,d,patch)
+     cov=mask({**brush,'strokes':[{**s,'v':1} for s in m['touches']]},y,aux,d,patch)
     z=z*(1-cov)+paint
    if m.get('opacity',100)!=100:z=z*(m['opacity']/100)
    if m.get('protect'):
@@ -145,7 +160,8 @@ def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None):
     for r in range(0,h,128):
      p=a[r:r+128];p[:]=np.clip(p+(sub[r:r+128].astype('float32')-p)*z[r:r+128,:,None]+.5,0,65535).astype('uint16')
     del sub
-   local(a,z,0,2**(ev/2.2),temp,sat)
+   darkroom.retouch(a,z,m,patch)
+   if ev or temp or sat:local(a,z,0,2**(ev/2.2),temp,sat)
   if d.get('synthetic') or float(aux.get('headroom',1))<=1 or 'hdrgainmap' not in aux:
    y=luminance(a).astype('float32')/65535
  gain=None
@@ -188,3 +204,5 @@ def save_hdr(a,gain,p,fmt,quality,exif=b'',date=None):
   Image.fromarray((g*255/peak+.5).clip(0,255).astype('uint8')).save(gm,quality=96)
   subprocess.run([str(HOME/'packhdr.exe'),str(sdr),str(gm),str(peak),str(p)],creationflags=0x08000000,check=True)
 import tempfile
+
+

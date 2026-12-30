@@ -53,7 +53,7 @@ def contact_page(items,cfg,render,path,profile,page_no):
  title=round(u*.05);caption=round(u*.032)
  cw=(W-2*m+gap)//cols-gap;ch=(H-2*m-title+gap)//rows-gap
  font=ImageFont.truetype('consola.ttf',max(10,round(u*.016)))
- pen.text((m,m),'LUMA    /    CONTACT SHEET      %02d'%page_no,font=font,fill='#28272a')
+ pen.text((m,m),'Luma     /     %02d'%page_no,font=font,fill='#28272a')
  for i,item in enumerate(items):
   x=m+(i%cols)*(cw+gap);y=m+title+(i//cols)*(ch+gap)
   pic=render(item,max(cw,ch-caption))
@@ -72,12 +72,12 @@ def caption_strip(note,width,height,dpi):
  line=clean('text',40)
  sub='   ·   '.join(filter(None,[clean('date',12),clean('place',20)]))
  fonts=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
- mainfont={'pen':'STXINGKA.TTF','kai':'simkai.ttf','ink':'Inkfree.ttf'}.get(note.get('font'),'STXINGKA.TTF')
+ mainfont={'sans':'segoeui.ttf','serif':'georgia.ttf'}.get(note.get('font'),'cour.ttf')
  ink={'black':'#383634','blue':'#263f61','brown':'#804832'}.get(note.get('ink'),'#383634')
  def draw_line(text,mid,mm,face):
   if not text:return
-  if face=='Inkfree.ttf' and not text.isascii():face='STXINGKA.TTF'
-  file=next((fonts/f for f in [face,'simkai.ttf','simsun.ttc','segoeui.ttf'] if (fonts/f).exists()),None)
+  if not text.isascii():face='msyh.ttc' if face=='segoeui.ttf' else 'simsun.ttc'
+  file=next((fonts/f for f in [face,'simsun.ttc','msyh.ttc','consola.ttf'] if (fonts/f).exists()),None)
   size=round(mm*dpi/25.4)
   font=ImageFont.truetype(str(file),size)
   limit=width-8*dpi/25.4
@@ -87,6 +87,6 @@ def caption_strip(note,width,height,dpi):
   draw.text(((width-r-l)/2,height*mid-(b+t)/2),text,font=font,fill=ink)
  if line:
   draw_line(line,.34 if sub else .49,5.1 if sub else 6.2,mainfont)
-  draw_line(sub,.73,3.35,'simkai.ttf' if not sub.isascii() else 'segoesc.ttf')
+  draw_line(sub,.73,3.35,mainfont)
  else:draw_line(sub,.49,4.6,mainfont)
  return strip

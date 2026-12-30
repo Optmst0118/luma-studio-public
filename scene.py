@@ -22,3 +22,4 @@ def run():
   print('native shape',b.shape,b.dtype,flush=True)
  finally:m.release()
 if __name__=='__main__':run()
+

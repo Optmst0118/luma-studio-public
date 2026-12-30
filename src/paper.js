@@ -2,8 +2,9 @@ let outputOrigin='edit',reelSource=null,priorPaper=-1
 const paperOrder=[5,6,7,8,9,10,0,1,11,2,12,3,4]
 const sheetOrder=[0,1,11,2,12,3,4]
 const stockOrder=()=>contactMode?sheetOrder:paperOrder
-const reduced=()=>matchMedia('(prefers-reduced-motion: reduce)').matches
+const reduced=()=>$('reduceMotion').checked||matchMedia('(prefers-reduced-motion: reduce)').matches
 function backRoom(){
+ if(room==='roll')return albumHome()
  if(room==='output'&&outputOrigin==='print'){
   if(busy)return toast('正在导出，可在进度卡片中取消')
   goRoom('print');openLab();return
@@ -16,18 +17,9 @@ function chooseFit(v){
 function choosePaper(i){
  const order=stockOrder(),old=+$('paper').value
  if(old===i||!order.includes(i)||room!=='print')return
- $('paper').value=i
- if(!contactMode){
-  if(catalog[i].window)$('coverageMode').value='fill'
-  else if(catalog[old].window)$('coverageMode').value='fit'
- }
- layoutPage()
- const dir=Math.sign(order.indexOf(i)-order.indexOf(old))
- if(!reduced()){
-  const c=$('pageCanvas')
-  c.getAnimations().forEach(a=>a.cancel())
-  c.animate([{opacity:.42,transform:'translateX('+dir*38+'px) rotate('+dir*1.1+'deg) scale(.978)'},{opacity:1,transform:'none'}],{duration:330,easing:'cubic-bezier(.18,.73,.23,1)'})
- }
+ rememberSheet()
+ turnStock(Math.sign(order.indexOf(i)-order.indexOf(old)))
+ restoreSheet(i);layoutPage()
 }
 function nextPaper(step){
  const order=stockOrder(),at=order.indexOf(+$('paper').value)
@@ -38,17 +30,20 @@ function syncReel(i){
  const rebuild=reelSource!==pageSource
  if(rebuild){
   reelSource=pageSource
+  const proof=document.createElement('canvas'),scale=Math.min(1,370/Math.max(pageSource.width,pageSource.height))
+  proof.width=Math.max(1,Math.round(pageSource.width*scale));proof.height=Math.max(1,Math.round(pageSource.height*scale))
+  proof.getContext('2d',{colorSpace:'srgb'}).drawImage(pageSource,0,0,proof.width,proof.height)
   row.replaceChildren(...order.map(k=>{
    const f=catalog[k],b=document.createElement('button'),c=document.createElement('canvas'),label=document.createElement('span')
    b.type='button';b.title=f.tag+' · '+f.size.join(' × ')+' mm';b.onclick=()=>choosePaper(k)
    label.textContent=f.name;b.append(c,label)
    const [w,h]=f.size,s=152/Math.max(w,h)
    c.width=Math.round(w*s);c.height=Math.round(h*s)
-   const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,c.width,c.height)
+   const g=c.getContext('2d',{colorSpace:'srgb'});g.fillStyle='white';g.fillRect(0,0,c.width,c.height)
    const [iw,ih]=f.window||[w-6,h-6],x=(w-iw)/2,y=f.window?5:3
    g.scale(s,s);g.beginPath();g.rect(x,y,iw,ih);g.clip()
-   const t=Math.max(iw/pageSource.width,ih/pageSource.height)
-   g.drawImage(pageSource,(w-t*pageSource.width)/2,y+(ih-t*pageSource.height)/2,t*pageSource.width,t*pageSource.height)
+   const t=Math.max(iw/proof.width,ih/proof.height)
+   g.drawImage(proof,(w-t*proof.width)/2,y+(ih-t*proof.height)/2,t*proof.width,t*proof.height)
    return b
   }))
  }
@@ -89,11 +84,11 @@ function setupPaperSwipe(){
    if(!suppress&&Math.abs(x)>8&&Math.abs(x)>Math.abs(e.clientY-start.y)){
     suppress=true;area.setPointerCapture(e.pointerId)
    }
-   if(suppress&&!reduced())canvas.style.transform='translateX('+Math.max(-75,Math.min(75,x*.36))+'px)'
+   if(suppress&&!reduced())row.style.translate=cap(x*.26,-28,28)+'px 0'
   })
   const end=(e)=>{
    if(!start||start.id!==e.pointerId)return
-   let dx=start.x-e.clientX;start=null;canvas.style.transform=''
+   let dx=start.x-e.clientX;start=null;row.style.translate=''
    if(suppress&&e.type==='pointerup'&&Math.abs(dx)>28)nextPaper(Math.sign(dx))
    setTimeout(()=>{suppress=false},0)
   }

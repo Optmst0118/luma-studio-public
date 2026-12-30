@@ -1,13 +1,12 @@
 let pickRegion=false,inspectExposure=0,frameStats=null,gamutWarning=false
-let screenInfo=[],hdrWanted=true,extended=false,device,pipeline,outputMode='init',proof=0,driverError='',whole=false
+let monitorStatus='SDR',screenInfo=[],hdrWanted=true,extended=false,device,pipeline,outputMode='init',proof=0,driverError='',whole=false
 const dynamicRange=matchMedia('(dynamic-range: high)')
 function describeScreen(){
  const win=screenInfo.find(s=>s.enabled)||screenInfo[0]
  const data={windows:screenInfo,webgpu:!!device,high:dynamicRange.matches,mode:outputMode,proof,driverError}
  send({op:'diagnostic',info:data})
  const label=extended?'HDR 实时':(win?.enabled?'SDR 预览':win?.capable?'HDR 未开启':'SDR 映射')
- txt('monitorLabel',label)
- $('monitor').classList.toggle('live',extended)
+ monitorStatus=label
  txt('deviceName',win?.monitor||'当前显示器')
  txt('deviceMode',win?(win.bits+' bpc · '+(win.enabled?'Windows HDR':win.capable?'Windows HDR 未开启':win.mode===1?'Windows 广色域':'Windows SDR')):'显示状态未知')
  txt('surface',outputMode==='fallback'?'兼容显示 · SDR':device?'Display P3 · RGBA16F':'正在检测图形设备')
@@ -40,6 +39,7 @@ async function initGraphics(){
    return vec4f(outColor,1);
   }`})
   pipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba16float'}]}})
+  primeLiveGPU(device)
   device.lost.then(()=>{driverError='GPU reset';device=null;refreshSurface()})
   const sample=document.createElement('canvas');sample.width=sample.height=1
   const ctx=sample.getContext('webgpu')
@@ -64,29 +64,76 @@ function dispatch(ctx,width,height,bytes,hdr,readback,ev=0,warn=false){
   ctx._last=null
  }
  if(ctx._last!==bytes){
-  device.queue.writeTexture({texture:tex},bytes,{bytesPerRow:width*8},[width,height])
+  const rows=Math.max(1,Math.floor(surfacePart/(width*8)))
+  for(let y=0;y<height;y+=rows){
+   const h=Math.min(rows,height-y)
+   device.queue.writeTexture({texture:tex,origin:[0,y,0]},bytes.subarray(y*width*4,(y+h)*width*4),{bytesPerRow:width*8},[width,h])
+  }
   ctx._last=bytes
  }
- const uniform=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+ const uniform=ctx._uniform??=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
  device.queue.writeBuffer(uniform,0,new Float32Array([hdr?1:0,ev,warn?1:0,0]))
- const binds=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:tex.createView()},{binding:1,resource:{buffer:uniform}}]})
+ if(ctx._bound!==tex){
+  ctx._bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:tex.createView()},{binding:1,resource:{buffer:uniform}}]})
+  ctx._bound=tex
+ }
+ const binds=ctx._bind
  const dest=ctx.getCurrentTexture(),encoder=device.createCommandEncoder()
  const pass=encoder.beginRenderPass({colorAttachments:[{view:dest.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]})
  pass.setPipeline(pipeline);pass.setBindGroup(0,binds);pass.draw(3);pass.end()
  if(readback)encoder.copyTextureToBuffer({texture:dest},{buffer:readback,bytesPerRow:256},[1,1])
- device.queue.submit([encoder.finish()]);if(readback)tex.destroy();uniform.destroy()
+ device.queue.submit([encoder.finish()]);if(readback){tex.destroy();uniform.destroy();ctx._uniform=null}
 }
 function refreshSurface(){
  const old=outputMode
  extended=!!(hdrWanted&&device&&proof>1&&dynamicRange.matches&&screenInfo.some(x=>x.enabled))
  outputMode=device?(extended?'extended':'standard'):'fallback'
  describeScreen()
- if(old!==outputMode&&id){inspectExposure=0;sourceVersion=-1;showPanel();render()}
+ if(old!==outputMode&&id){freeCrop();inspectExposure=0;sourceVersion=-1;showPanel();render()}
 }
-async function readFrame(name,width,height){
- const buf=await (await fetch('/'+name)).arrayBuffer()
- if(buf.byteLength!==width*height*8)throw Error('Incomplete preview')
- return new Uint16Array(buf)
+const surfacePart=8*1024*1024
+let previewTransfer=null,baseTransfer=null
+async function readFrame(name,width,height,signal){
+ const bytes=width*height*8
+ const get=async suffix=>(await fetch('/'+name+suffix,{signal,cache:'no-store'})).arrayBuffer()
+ if(bytes<=surfacePart){
+  const buf=await get('')
+  if(buf.byteLength!==bytes)throw Error('Incomplete preview')
+  return new Uint16Array(buf)
+ }
+ const dst=new Uint8Array(bytes),sep=name.includes('?')?'&':'?'
+ let next=0
+ const part=async()=>{
+  while(next*surfacePart<bytes){
+   const i=next++,offset=i*surfacePart
+   const buf=await get(sep+'part='+i)
+   if(buf.byteLength!==Math.min(surfacePart,bytes-offset))throw Error('Incomplete preview part')
+   dst.set(new Uint8Array(buf),offset)
+  }
+ }
+ await Promise.all([part(),part()])
+ return new Uint16Array(dst.buffer)
+}
+function releaseSurfaces(){
+ previewTransfer?.abort();baseTransfer?.abort()
+ sourceVersion=-1;sourceFrame=null
+ for(const key of ['orig','out','tileB','tileA']){
+  const surface=$(key)
+  if(!surface._setup){surface._pixels=null;continue}
+  const ctx=surface.getContext('webgpu')
+  ctx._frame?.destroy();ctx._frame=ctx._last=surface._pixels=null
+ }
+}
+function paintPair(a,b,v){
+ const paint=()=>{
+  const orig=$('orig')
+  if(!device||orig._pixels!==a||orig._hdr!==!!d.hdr||orig.dataset.mode!==outputMode)paintFrame('orig',a,v.w,v.h,!!d.hdr)
+  paintFrame('out',b,v.w,v.h,!!d.hdr&&overlay===-1)
+ }
+ try{paint()}catch(e){
+  if(!device)throw e
+  driverError=String(e);device=null;outputMode='fallback';extended=false;paint();describeScreen()
+ }
 }
 function paintFrame(name,pixels,width,height,hdr){
  let c=$(name)
@@ -102,6 +149,7 @@ function paintFrame(name,pixels,width,height,hdr){
   const ev=hdr?inspectExposure:0
   dispatch(ctx,width,height,pixels,hdr&&(extended||ev!==0),null,ev,gamutWarning&&overlay===-1)
  }else{
+  c._pixels=pixels;c._hdr=hdr
   const ctx=c.getContext('2d',{colorSpace:'display-p3'}),dest=new ImageData(width,height,{colorSpace:'display-p3'})
   for(let i=0;i<pixels.length;i+=4){for(let j=0;j<3;j++)dest.data[i+j]=pixels[i+j]/257;dest.data[i+3]=255}
   ctx.putImageData(dest,0,0)

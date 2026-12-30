@@ -1,8 +1,27 @@
 // Coordinates are fractions of the movable part of each photograph, per frame and stock.
-const positions=new Map(), paperUndo=[]
-let viewport,inkSignature='',inkSerial=0,inkTimer,inkImage,frameRequest
+const positions=new Map(),rollPositions=new Map(),paperUndo=[]
+let finalPaperTimer,viewport,inkSignature='',inkSerial=0,inkTimer,inkImage,frameRequest,positionPending
 function positionKey(key=id){return key+'-'+$('paper').value}
-function positionFor(key=id){return positions.get(positionKey(key))||{zoom:1,x:50,y:50}}
+function rollKey(key=id){
+ const folder=frameFolder(recordsById.get(key))
+ return (folder||key)+'|'+$('paper').value
+}
+function positionFor(key=id){
+ const k=positionKey(key)
+ if(!positions.has(k))positions.set(k,stored('frame.'+k))
+ const single=positions.get(k)
+ if(single)return single
+ const common=rollKey(key)
+ if(!rollPositions.has(common))rollPositions.set(common,stored('rollFrame.'+common,{zoom:1,x:50,y:50}))
+ const initial={...rollPositions.get(common)}
+ positions.set(k,initial);return initial
+}
+function keepPosition(v,k=positionKey(),common=rollKey()){
+ if(positionPending?.k===k)positionPending=null
+ positions.set(k,v)
+ storeLocal('frame.'+k,v)
+}
+function forgetPosition(){keepPosition({x:50,y:50,zoom:1})}
 function rememberPosition(){
  paperUndo.push([positionKey(),{...positionFor()}])
  if(paperUndo.length>120)paperUndo.shift()
@@ -10,11 +29,21 @@ function rememberPosition(){
 function undoPosition(){
  const n=paperUndo.findLastIndex(([k])=>k===positionKey())
  if(n<0)return
- const [k,v]=paperUndo.splice(n,1)[0];positions.set(k,v);layoutPage()
+ const [,v]=paperUndo.splice(n,1)[0];keepPosition(v);layoutPage()
 }
 function setPosition(v){
- positions.set(positionKey(),v)
- if(!frameRequest)frameRequest=requestAnimationFrame(()=>{frameRequest=0;if(room==='print')layoutPage()})
+ const k=positionKey(),common=rollKey()
+ if(positionPending&&positionPending.k!==k)flushPosition()
+ positionPending={k,common,v};positions.set(k,v)
+ clearTimeout(finalPaperTimer)
+ if(!frameRequest)frameRequest=requestAnimationFrame(()=>{
+  frameRequest=0
+  if(room==='print'&&positionPending)layoutPage(true)
+ })
+ finalPaperTimer=setTimeout(()=>{flushPosition();if(room==='print'&&positionKey()===k)layoutPage()},125)
+}
+function flushPosition(){
+ if(positionPending){const {v,k,common}=positionPending;keepPosition(v,k,common)}
 }
 function resetPosition(){rememberPosition();setPosition({zoom:1,x:50,y:50})}
 function zoomPaper(z,point,old=positionFor()){
@@ -81,14 +110,19 @@ function bindFrame(){
 function noteConfig(){
  return {text:$('inscription').value.trim(),place:$('place').value.trim(),autoDate:$('stampDate').checked,font:$('hand').value,ink:$('inkTone').value}
 }
+const letteringCache=new Map()
 function drawInk(ctx,paper,W,H,top,ih){
  const caption=noteConfig()
- const sig=JSON.stringify([id,paper,caption])
+ const sig=JSON.stringify([caption.autoDate?id:'',paper,caption])
  if(sig!==inkSignature){
-  inkSignature=sig;inkImage=null;clearTimeout(inkTimer);inkSerial++
-  txt('dateLabel',caption.autoDate?'读取中…':'拍摄日期')
+  inkSignature=sig;const existing=letteringCache.get(sig)
+  inkImage=existing?.image||null;clearTimeout(inkTimer);inkSerial++
+  txt('dateLabel',caption.autoDate?(existing?.date||'读取中…'):'拍摄日期')
   const key=inkSerial
-  if(caption.autoDate||caption.text||caption.place)inkTimer=setTimeout(()=>send({op:'inkPreview',id,key,layout:{paper,caption}}),95)
+  if(!existing&&(caption.autoDate||caption.text||caption.place)){
+   const current=id
+   inkTimer=setTimeout(()=>{if(current===id&&key===inkSerial)send({op:'inkPreview',id:current,key,layout:{paper,caption}})},noteEdited?65:0)
+  }
  }
  if(inkImage)ctx.drawImage(inkImage,0,top+ih,W,H-top-ih)
 }
@@ -98,6 +132,8 @@ function receiveInk(v){
  preview.onload=()=>{
   if(inkSerial!==v.inkKey)return
   inkImage=preview
+  letteringCache.set(inkSignature,{image:preview,date:v.dateText||'无拍摄日期'})
+  if(letteringCache.size>18)letteringCache.delete(letteringCache.keys().next().value)
   if($('stampDate').checked)txt('dateLabel',v.dateText||'无拍摄日期')
   if(room==='print'||printMode)layoutPage()
  }
@@ -107,7 +143,7 @@ function frameControls(win){
  $('lettering').hidden=!win||contactMode
  $('frameTools').hidden=contactMode
  $('frameUndo').disabled=!paperUndo.some(([k])=>k===positionKey())
- $('paperZoom').value=Math.round(positionFor().zoom*100)
+ $('paperZoom').value=Math.round(positionFor().zoom*1000)/10
  txt('zoomValue',$('paperZoom').value+'%')
  $('pageCanvas').classList.toggle('movable',!contactMode)
  $('pageCanvas').title=contactMode?'接触印样':'拖动构图 · 滚轮缩放 · 双击复位'
@@ -132,14 +168,15 @@ function launchBatch(){
  startBatch=true;$('allPaper').checked=true;openLab()
 }
 function clearNote(){
+ noteEdited=true
  $('stampDate').checked=false;$('place').value=$('inscription').value=''
- $('hand').value='pen';$('inkTone').value='black';layoutPage()
+ $('hand').value='type';$('inkTone').value='black';layoutPage()
 }
 function cropPanel(){
  const options=[[0,'原片'],[1,'1:1'],[4/3,'4:3'],[3/4,'3:4'],[4/5,'4:5'],[5/4,'5:4'],[3/2,'3:2'],[2/3,'2:3'],[16/9,'16:9'],[9/16,'9:16'],[2.4,'2.4:1'],[2,'2:1']]
  return '<div class="panel cropPanel"><div class=row><b>方向</b>'+
  [['rotate-ccw','向左旋转','rotate(-1)'],['rotate-cw','向右旋转','rotate(1)'],['flip-horizontal','水平翻转','update(&quot;水平翻转&quot;,{flip:!d.flip})']].map(([icon,name,action])=>'<button class=sub title="'+name+'" onclick="'+action+'">'+ic(icon)+'</button>').join('')+
- '</div><div class=rule></div><div class=row><b>裁切比例</b><small>'+outputSize(false).join(' × ')+'</small></div><div class=ratioGrid>'+
+ '</div><div class=rule></div><div class=row><b>裁切比例</b><small id=cropDims>'+outputSize(false).join(' × ')+'</small></div><div class=ratioGrid>'+
  options.map(([v,label])=>'<button aria-pressed="'+((d.ratio||0)===v)+'" onclick="resetView=true;update(&quot;裁切 · '+label+'&quot;,{ratio:'+v+'})"><i style="aspect-ratio:'+(v||1.35)+';'+(v>=1||!v?'width:20px':'height:20px')+'"></i>'+label+'</button>').join('')+'</div>'+
  [['crop','裁切量',0,85],['cx','水平位置'],['cy','垂直位置']].map(slider).join('')+
  '<div class=rule></div><button class="sub wide" onclick="professional()">'+ic('aperture')+'透视与镜头校正 ↗</button></div>'

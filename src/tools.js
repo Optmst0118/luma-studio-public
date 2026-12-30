@@ -4,17 +4,29 @@ const palette={rgb:'#eeeef0',r:'#ff7873',g:'#76dfa5',b:'#6cafff'}
 const cap=(x,l=0,h=1)=>Math.min(h,Math.max(l,x))
 const changed=f=>!!f&&JSON.stringify(f.d)!==JSON.stringify(f.applied)
 function confirmEdit(label,body,ok,fn,alternative,altFn){
- question=fn;txt('qTitle',label);txt('qBody',body);txt('qOK',ok);$('qAlt').hidden=!alternative
+ question=fn;txt('qTitle',label);txt('qBody',body||'');$('qBody').hidden=!body;txt('qOK',ok);$('qAlt').hidden=!alternative
  $('qAlt').onclick=()=>{$('confirm').close();altFn?.()};txt('qAlt',alternative||'')
  $('confirm').showModal()
 }
+let stageFrame=0
+function stageThrottled(){
+ if(!stageFrame)stageFrame=requestAnimationFrame(()=>{stageFrame=0;if(id&&room==='edit'){
+  // No serialization of brush paths or full DOM scan per display tick.
+  const f=active();f.d=d;rememberDraft(f)
+  if(!protectedPhoto())$('apply').disabled=$('revert').disabled=false
+  txt('pending','预览中');$('pending').classList.add('gold')
+ }})
+}
 function stageChange(){
+ cancelAnimationFrame(stageFrame);stageFrame=0
  if(!id)return
- active().d=d
+ if(active().d?.palette!==d.palette)scheduleStripLooks(180)
+ active().d=d;rememberDraft(active())
  const dirty=changed(active())
  $('apply').disabled=$('revert').disabled=!dirty
  txt('pending',dirty?'预览中':'已应用')
  $('pending').classList.toggle('gold',dirty)
+ if(protectedPhoto())$('revert').disabled=true
  document.querySelectorAll('[data-key="'+id+'"]').forEach(b=>b.classList.toggle('dirty',dirty))
 }
 function applySet(arr=[active()],done){
@@ -28,7 +40,7 @@ let pendingSave=null
 function savedSet(){
  if(!pendingSave)return
  let {data,done}=pendingSave;pendingSave=null
- for(let f of files)if(data[f.id]){f.applied=data[f.id];document.querySelectorAll('[data-key="'+f.id+'"]').forEach(b=>b.classList.toggle('dirty',changed(f)))}
+ for(let f of files)if(data[f.id]){f.applied=data[f.id];writeDraft(f);document.querySelectorAll('[data-key="'+f.id+'"]').forEach(b=>b.classList.toggle('dirty',changed(f)))}
  stageChange();toast('已应用 · 原片保留');done?.()
 }
 function revertSet(){refine=pickingColor=false;
@@ -36,11 +48,20 @@ function revertSet(){refine=pickingColor=false;
  overlay=-1;aiMode=false;split=false;resetView=true;update('取消预览',copy(active().applied),true)
 }
 function resolveChanges(next){
+ if(styleDraft)return leaveStyle(()=>resolveChanges(next))
  const pending=files.filter(changed)
  if(!pending.length)return next()
- confirmEdit('还有 '+pending.length+' 张未应用','应用会保存本次调整。放弃后将保留上次应用的版本。','应用并继续',()=>applySet(pending,next),'放弃调整',next)
+ confirmEdit('还有 '+pending.length+' 张未应用','要保存这些调整吗？','应用并继续',()=>applySet(pending,next),'放弃调整',()=>{for(const f of pending){clearTimeout(f.draftTimer);f.draftTimer=null;storeLocal('draft.'+f.id,null)}next()})
 }
 function requestExit(){
+ if(styleSaving)return toast('正在保存')
+ savePreferences()
+ if(importState?.running){
+  if(importState.splice){$('cutStatus').hidden=false;return toast('导入进行中，可取消后退出')}
+  if(!$('loadRoll').open)$('loadRoll').showModal()
+  txt('transferStatus','导入进行中，可取消后退出')
+  return
+ }
  if(pendingSave)return toast("正在保存，请稍后关闭")
  if($('confirm').open)return
  document.querySelectorAll('dialog[open]').forEach(x=>x.close())
@@ -50,7 +71,7 @@ function requestExit(){
 }
 function finishDrag(label,prev){
  if(!prev||JSON.stringify(prev)===JSON.stringify(d))return
- clearTimeout(pendingFast);pendingFast=null;clearTimeout(qualityTimer)
+ cancelAnimationFrame(pendingFast);pendingFast=null;clearTimeout(qualityTimer)
  commit(label,prev);save();render()
 }
 function chart(c,alpha=1){
@@ -79,15 +100,15 @@ function setupHistogram(){
  const c=$('hist')
  const index=e=>cap(Math.floor((e.clientX-c.getBoundingClientRect().left)/c.clientWidth*5),0,4)
  c.onpointerdown=e=>{
-  if(!id)return;zone=index(e)
+  if(!id||e.button!==0||protectedPhoto())return;zone=index(e)
   hDrag={old:copy(d),x:e.clientX,key:bands[zone][0]};c.setPointerCapture(e.pointerId)
  }
  c.onpointermove=e=>{
   if(!id)return
   if(!hDrag)zone=index(e)
   else{
-   const {old,x,key}=hDrag;d[key]=cap(Math.round((old[key]||0)+(e.clientX-x)*.82),-100,100)
-   scheduleQuick();stageChange()
+   const {old,x,key}=hDrag;d[key]=cap(Math.round(10*((old[key]||0)+(e.clientX-x)*.82))/10,-100,100)
+   scheduleQuick();stageThrottled()
    txt('stepInfo',bands[zone][1]+' '+(old[key]||0)+' → '+d[key])
    const row=document.querySelector('.slider[data-s="'+key+'"]:not([data-local])')
    if(row){for(let input of row.querySelectorAll('input'))input.value=d[key];row.repaint?.()}
@@ -119,7 +140,7 @@ function curvePanel(a){
   if(curveDrag){
    let pts=curvePoints(),i=curveDrag.i
    x=i===0?0:i===pts.length-1?1:cap(x,pts[i-1][0]+.004,pts[i+1][0]-.004)
-   pts[i]=[x,y];drawCurve();scheduleQuick();stageChange()
+   pts[i]=[x,y];drawCurve();scheduleQuick();stageThrottled()
   }
   txt('xy',Math.round(x*255)+' / '+Math.round(y*255))
  }
@@ -157,7 +178,7 @@ function moveShape(e){
  const m=d.masks[maskIndex],r=img.getBoundingClientRect(),x=cap((e.clientX-r.left)/r.width),y=cap((e.clientY-r.top)/r.height)
  if(m.type==='radial'){m.x=Math.round(x*100);m.y=Math.round(y*100)}
  else {const t=(m.angle||0)*Math.PI/180;m.level=Math.round(100*cap(.5+(y-.5)*Math.cos(t)+(x-.5)*Math.sin(t)))}
- overlay=maskIndex;stageChange();scheduleQuick()
+ overlay=maskIndex;stageThrottled();scheduleQuick()
 }
 let selectedHue=0
 const hueBands=[['红',0],['橙',32],['黄',60],['绿',120],['青',180],['蓝',225],['紫',275],['洋红',325]]
