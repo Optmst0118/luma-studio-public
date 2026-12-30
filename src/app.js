@@ -188,10 +188,20 @@ let lastCPUPreview=0,lastDirectTicket=0,lastFinalTicket=0
 function render(fast=false){
  if(!id)return
  if(!fast){cancelAnimationFrame(pendingFast);pendingFast=null;clearTimeout(qualityTimer)}
- clearDetail()
+ if(!onDetail())clearDetail()
  ticket++
  if(!fast)lastFinalTicket=ticket
- if(fast&&(tryTone()||liveGrade())){lastDirectTicket=ticket;return}
+ if(!fast&&recallPreview())return
+ if(fast){
+  const precise=precisionPass(),tone=!precise&&!onDetail()&&tryTone()
+  if(precise||tone||liveGrade()){
+   if(onDetail()){
+    if(precise)precisionPass(true)
+    else liveGrade(true)
+   }
+   lastDirectTicket=ticket;return
+  }
+ }
  const state=fast&&!styleDraft?{id,d}:previewState()
  const padGrade=state.d.palette||state.d.rollLook?.params?.palette
  const tonePreview=panel===0&&fast&&!['sharp','noise','clarity','texture','chromaNoise','glow','grain','vignette'].some(k=>d[k]||d.rollLook?.params?.[k])
@@ -207,7 +217,7 @@ function render(fast=false){
   if(toneRequests.size>=16)toneRequests.delete(toneRequests.keys().next().value)
   toneRequests.set(ticket,{key:tone,values:toneParams(state.d)})
  }
- send({op:'preview',gpuTone:!!tone,shared:bridgeEnabled,arrival:!fast&&!styleDraft&&resetView&&!overview&&!developedPhoto(active())&&(room==='edit'||room==='roll'||sheetVisible()),limit:active()?._safeSize||previewLimit(),needInfo:!active()?.w,ticket,overlay,...state,fast,zoomAI:aiMode})
+ send({op:'preview',autoHDR:defaultRaw(active()),gpuTone:!!tone,shared:bridgeEnabled,arrival:!fast&&!styleDraft&&resetView&&!overview&&!developedPhoto(active())&&(room==='edit'||room==='roll'||sheetVisible()),limit:active()?._safeSize||previewLimit(),needInfo:!active()?.w,ticket,overlay,...state,fast,zoomAI:aiMode})
 }
 const recentBases=new Map()
 let sourceFrame=null,sourceVersion=-1
@@ -248,6 +258,7 @@ canvas.ondblclick=e=>{if(e.target.closest('#point'))testPatch();else fit()}
 $('peek').onpointerdown=()=>{peek=true;draw()}
 window.onpointerup=window.onblur=()=>{if(peek){peek=false;draw()}}
 window.onresize=()=>{
+ if(arrivalLayer)updateArrival(active(),arrivalLayer._source)
  endFlight();placePaper();queueWings();if(room!=='roll'&&room!=='print'&&!printMode)fit()
  clearTimeout(resizeTimer)
  resizeTimer=setTimeout(()=>{
@@ -256,7 +267,7 @@ window.onresize=()=>{
   if(!aiMode&&frameStats&&!lastFast&&Math.max(w,h)<Math.min(previewLimit(),Math.max(...outputSize(false)))*.91)render()
  },260)
 }
-window.onkeydown=e=>{if(e.target.closest('.actionSheet')||e.target.matches('input,select,textarea')||document.querySelector('dialog:modal'))return
+window.onkeydown=e=>{if(folio?.scene){if(e.key==='Escape'){e.preventDefault();resetDelivery()}return}if(e.target.closest('.actionSheet')||e.target.matches('input,select,textarea')||document.querySelector('dialog:modal'))return
  if(room==='roll'&&overview){
   if(e.key==='Escape'&&coil){closeCoil();return}
   if(e.ctrlKey&&['1','2','3','4'].includes(e.key)){e.preventDefault();setShelfMode(['folders','rack','lanes','list'][+e.key-1])}
@@ -424,6 +435,8 @@ function startExport(committed=false,confirmed=false){
  $('submit').disabled=true
 }
 function receive(v){
+ if(v.material){installMaterial(v);return}
+ if(v.verified){verifiedPreview(v);return}
  if(v.arrival){receiveArrival(v);return}
  if(v.surface){receiveSurface(v);return}
  if(v.fullWindow!=null){fullWindow=!!v.fullWindow;return}
@@ -444,7 +457,7 @@ function receive(v){
  if(v.exitRequest){requestExit();return}
  if(v.screens){if(JSON.stringify(screenInfo)!==JSON.stringify(v.screens)){screenInfo=v.screens;refreshSurface()}}
  if(v.savedSet)savedSet()
- if(v.scene){developedFrames.delete(v.scene);photosInMemory.delete(v.scene);if(v.scene===id)freeCrop()}
+ if(v.scene){developedRAM.delete(v.scene);developedFrames.delete(v.scene);photosInMemory.delete(v.scene);if(v.scene===id)freeCrop()}
  if(v.scene===id&&v.signature===signature()){
   whole=true;aiMode=false;split=true;divider=.5;resetView=true;render();updateAI();toast('整张已生成 · 拖动对比后应用')
  }
@@ -459,7 +472,7 @@ function receive(v){
  proofBatch++;styleLast=null;styleDraft=null
  currentFolder=v.origin||v.folder;resumeAlbum=!!v.resume
  overview=direct||!!v.resume&&!isBack
- if(v.replace){flush();files=[];checked.clear();$('search').value='';$('rating').value='0'}
+ if(v.replace){developedRAM.clear();trimTextures(0);scanIndex=-1;warmAfter=0;clearTimeout(warmAgain);scanDirection=1;flush();files=[];checked.clear();$('search').value='';$('rating').value='0'}
  const existing=new Set(files.map(f=>f.id))
  let drafts=null
  if(v.items.length>144&&!isBack){
@@ -477,7 +490,7 @@ function receive(v){
  if(v.thumb){if(importState?.picked)coverThumb(v.thumb);let f=recordsById.get(v.thumb);if(deckKeys.has(v.thumb)||sampleNodes.has(v.thumb)||v.thumb===id)queueWings();if(f){f.thumb=true;showStripLook(f,f._proof||f.id+'-hd.jpg');if(f.d.rollLook||f.d.palette||styleDraft)scheduleStripLooks(120);if(f.id===id){prepareFrame(f);resumeTravel()}};if(v.thumb===id)updateRoll();if(v.thumb===id&&!$('loading').hidden)$('loading').style.backgroundImage='url("/'+id+'-hd.jpg")'}
 
  if(v.thumb===id&&panel===1)styleRecipes().forEach((_,i)=>updateSample(i))
- if(v.info===id){Object.assign(active(),{w:v.w,h:v.h,meta:v.exif,peak:v.peak,sky:v.sky,ultra:v.ultra,pq:v.pq,linearRaw:!!v.linearRaw});statusText();if(!protectedPhoto()&&v.peak>1&&d.hdr===undefined&&Object.keys(d).every(k=>k==='rating'||k==='rollLook')&&!changed(active())){d.hdr=true;d.compress=0;d.fill=0;active().applied=copy(d);render()}
+ if(v.info===id){Object.assign(active(),{w:v.w,h:v.h,meta:v.exif,peak:v.peak,sky:v.sky,ultra:v.ultra,pq:v.pq,linearRaw:!!v.linearRaw});statusText();if(!protectedPhoto()&&v.peak>1&&d.hdr===undefined&&Object.keys(d).every(k=>k==='rating'||k==='rollLook')&&!changed(active())){d.hdr=true;d.compress=0;d.fill=0;active().applied=copy(d);if(!v.autoHDR)render()}
  if(!protectedPhoto()&&d.model===5&&d.up&&outputSize(false).reduce((a,b)=>a*b)>4200000&&d.genSize===0){
   d.up=false;stageChange();toast('旧版 4× 超出容量，已预选原片分块 1×。点击应用后保存。');render()
  }
@@ -485,7 +498,9 @@ function receive(v){
  if(v.matched===id)update('参考色彩',{stats:v.stats,match:48,ref:v.reference})
  if(v.render&&v.render>lastDirectTicket&&v.id===id&&(!cropIntent||v.render>cropIntent.baseline)&&(ticket===v.render||v.fast&&v.render>seq&&v.render>lastFinalTicket)){
  let t=v.render
- if(sourceVersion!==v.version||!sourceFrame){
+ const recalled=v.recalled;delete v.recalled
+ if(recalled){sourceFrame=Promise.resolve(recalled.a);sourceVersion=v.version}
+ else if(sourceVersion!==v.version||!sourceFrame){
   baseTransfer?.abort();baseTransfer=new AbortController()
   sourceVersion=v.version
   const cached=recentBases.get(!!v.fast)
@@ -501,10 +516,12 @@ function receive(v){
  if(!v.fast)previewTransfer?.abort();previewTransfer=new AbortController()
    const mapped=v.payload
    if(mapped){delete v.payload;v.claimed=true}
-   Promise.all([sourceFrame,mapped||readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal)]).then(([a,b])=>{
+   Promise.all([sourceFrame,v.same?sourceFrame:recalled?.b||mapped||readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal)]).then(([a,b])=>{
  if(v.gpuTone&&(!toneRequests.has(t)||!device))return;if(t<=seq||t<=lastDirectTicket||v.id!==id||cropIntent&&t<=cropIntent.baseline||t!==ticket&&(!v.fast||t<=lastFinalTicket))return;seq=t;if(!painting&&!probeDrag&&t===ticket)$('ink').width=1
+ if(!v.fast&&!recalled&&t===ticket&&active().linearRaw&&!styleDraft&&!v.whole&&!aiMode&&overlay===-1&&!(d.model>=0))bankView(active(),signatureFor(active()),a,mapped?b.slice():b,v)
  paintPair(a,b,v)
- frameGeometry=t===ticket&&!v.fast?geometryKey(d):''
+
+ if(t===ticket)frameGeometry=geometryKey(d)
  noteSubmission(t)
  lastFast=v.fast
  if(!aiMode&&overlay===-1&&!v.gpuTone){
@@ -517,11 +534,12 @@ function receive(v){
  let newRatio=Math.abs(w/h-v.w/v.h)>.01,adjust=w/v.w;w=v.w;h=v.h
  if(resetView||newRatio){resetView=false;fit()}else{z*=adjust;draw()}
  if(!v.fast&&t===ticket){
+  requestMaterial()
   endCropOnFrame(t)
   if(room==='edit'&&panel===3)prepareCrop()
   if(sheetVisible()&&sampleBuffer?.surface)rememberProof(active(),sampleBuffer.surface,Math.max(v.w,v.h))
  }
- resumeTravel();frameStats=v;updateScope();values=v.hist;drawHistogram();txt('perf',v.ms+' ms')
+ resumeTravel();frameStats=v;updateScope();values=v.hist;drawHistogram();txt('perf',recalled?'RAM':v.ms+' ms')
  }).catch(e=>{
   if(t!==ticket||id!==v.id||e?.name==='AbortError')return
   sourceVersion=-1;sourceFrame=null

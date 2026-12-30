@@ -52,9 +52,8 @@ function fitRect(r,ratio){
 function fitted(el,ratio){return fitRect(getBox(el),ratio)}
 function editBounds(){
  const r=getBox(canvas),side=sequence.length>1&&!aiMode&&$('showSides').checked
- const width=side?r.width*.754:r.width-52
- const offset=frameOffset()
- return rectAt(centerX(r)+offset,centerY(r),Math.max(1,width),Math.max(1,r.height-46))
+ const W=canvas.clientWidth,H=canvas.clientHeight
+ return rectAt(r.left+canvas.clientLeft+W/2+frameOffset(),r.top+canvas.clientTop+H/2,Math.max(1,side?W*.754:W-52),Math.max(1,H-46))
 }
 function frameOffset(){return 0}
 // The paper is allowed to be asymmetric. The visible photograph is anchored to
@@ -89,9 +88,9 @@ function filmSource(f){
 }
 // Geometry-correct fallback while the full-resolution pipeline works.
 const framedThumbs=new WeakMap()
-function preparedPhoto(f){
+function preparedPhoto(f,fallback){
  if(!f)return null
- const src=filmSource(f),opts=f.d
+ const src=filmSource(f)||fallback,opts=f.d
  if(!usable(src)||src instanceof HTMLCanvasElement||!(opts.crop||opts.ratio||opts.rotation||opts.flip))return src
  const key=[src.currentSrc,opts.crop,opts.ratio,opts.rotation,opts.flip,opts.cx,opts.cy].join('|')
  const prior=framedThumbs.get(f)
@@ -174,7 +173,10 @@ function focusBox(grid=false,paper=false,ratio=0){
   return {node,box:fitted(node,ratio)}
  }
  if(sheetVisible())return {node:$('pageCanvas'),box:paper?getBox($('pageCanvas')):paperOpening()}
- if(resetView||img.hidden)return {node:img,box:fitRect(editBounds(),ratio)}
+ if(resetView||img.hidden){
+  const arriving=room==='edit'&&arrivalLayer
+  return {node:img,box:arriving?getBox(arriving):fitRect(editBounds(),ratio)}
+ }
  return {node:img,box:getBox(img)}
 }
 function sizeLayer(node,r){
@@ -196,8 +198,9 @@ function photoPose(s,r){
   const v=r.full,p=[(r.y-v.y)/v.height,1-(r.x+r.width-v.x)/v.width,1-(r.y+r.height-v.y)/v.height,(r.x-v.x)/v.width]
   return {transform:'translate3d('+v.x+'px,'+v.y+'px,0) scale('+Math.max(v.width/s.width,v.height/s.height)+')',clipPath:'inset('+p.map(x=>Math.max(0,100*x)+'%').join(' ')+')'}
  }
- const scale=Math.max(r.width/s.width,r.height/s.height)
- const width=s.width*scale,height=s.height*scale
+ const sw=s._landingRatio?s.height*s._landingRatio:s.width
+ const scale=Math.max(r.width/sw,r.height/s.height)
+ const width=sw*scale,height=s.height*scale
  return {
   transform:'translate3d('+(centerX(r)-width/2)+'px,'+(centerY(r)-height/2)+'px,0) scale('+scale+')',
   clipPath:'inset('+Math.max(0,50-50*r.height/height)+'% '+Math.max(0,50-50*r.width/width)+'%)'
@@ -208,6 +211,7 @@ function travelLayer(s,from,to,duration,easing,light=1,fan=0){
  if(light!==1&&s._leg)s._startFilter=getComputedStyle(s).filter
  s.getAnimations().forEach(a=>a.cancel())
  Object.assign(s.style,{left:'0',top:'0',width:s.width+'px',height:s.height+'px',transformOrigin:'0 0',objectFit:'fill'})
+ if(s._landingRatio){s.style.width=s.height*s._landingRatio+'px';s.style.objectFit='cover'}
  const a=photoPose(s,from),b=photoPose(s,to)
  if(light!==1){
   a.filter=s._startFilter||s.style.filter||'brightness('+(light>1?.65:1)+')'
@@ -290,7 +294,11 @@ function holdForReal(f){
  f.waiting=false
  const box=focusBox(f.type==='route',f.sheet)?.box
  const last=liveBox(f.el)
- if(!f.corrected&&box&&last&&Math.max(...['x','y','width','height'].map(k=>Math.abs(box[k]-last[k])))>2){
+ if(f.coilRoute&&room==='edit'&&box&&last&&f.corrected){
+  f.el.getAnimations().forEach(a=>a.cancel());Object.assign(f.el.style,photoPose(f.el,box))
+ }
+ if(!f.corrected&&box&&last&&Math.max(...['x','y','width','height'].map(k=>Math.abs(box[k]-last[k])))>(f.coilRoute ? .25 : 2)){
+  if(f.coilRoute)f.el._landingRatio=box.width/box.height
   f.corrected=true
   const settle=travelLayer(f.el,last,box,138,centerCurve)
   if(settle)settle.onfinish=()=>holdForReal(f);else endFlight()

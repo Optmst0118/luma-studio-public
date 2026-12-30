@@ -25,7 +25,7 @@ use wry::{http::Response, WebViewBuilder};
 // and release our handle. File-backed previews are still accepted.
 fn ram_size(name: &str) -> Option<usize> {
     let (prefix, rest) = name.strip_suffix(".pix")?.split_once("-ram-")?;
-    let (pid, frame) = prefix.split_once("-after")?;
+    let (pid, frame) = prefix.split_once("-after").or_else(||prefix.split_once("-before")).or_else(||prefix.split_once("-proof")).or_else(||prefix.split_once("-plain"))?;
     pid.parse::<u32>().ok()?;
     let (token, size) = rest.split_once('-')?;
     if frame.len()>12 || token.len()!=20 || !token.bytes().all(|c|c.is_ascii_hexdigit()) {return None;}

@@ -82,7 +82,7 @@ function showFilmFrame(area,key=id,instant=false){
   }
   filmViewport(host)
  }else{
-  const chosen=host.querySelector('.sel')
+  const chosen=host.querySelector('.tile[data-key="'+CSS.escape(key)+'"]')||host.querySelector('.sel')
   if(!chosen)return
   if(area==='strip')scrollAcross(host,host.scrollLeft+centerX(getBox(chosen))-centerX(getBox(host)),instant)
   else chosen.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'})

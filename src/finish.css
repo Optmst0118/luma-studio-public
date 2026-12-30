@@ -1,6 +1,6 @@
 /* Paper, acetate and darkroom controls */
 :root{--settle:cubic-bezier(.2,.76,.22,1);--move:cubic-bezier(.32,.055,.18,1)}
-#export[open]{background:linear-gradient(112deg,#302c28 0,#23211f 33%,#1d1d1e 76%);border-left:1px solid #fff1;box-shadow:-12px 0 42px #0002}
+#export[open]{background:#212122;border-left:1px solid #fff1;box-shadow:-12px 0 42px #0002}
 #export #scopeStore,#export [hidden],#deliverySeal[hidden],#printLift[hidden]{display:none!important}
 #export .sheet{background:none;margin:11px 0;padding:0;border:none;box-shadow:none}
 #export #withPaper,#mountRow{display:flex;align-items:center;justify-content:flex-start;gap:9px;background:none;border:0;padding:5px 0;color:#e5d7c4;font-size:13px}
@@ -84,3 +84,45 @@ body:not([data-room=edit]) .arrivalLayer,body.holdingCenter .arrivalLayer{opacit
 body:not(.still) #toast:not(:empty){animation:toastIn .26s var(--settle)}
 @keyframes toastIn{from{opacity:0;translate:0 9px}to{opacity:1;translate:0 0}}
 #paperDialog .proofArea :is(.paperPrev,.paperNext){z-index:2}
+
+#folioLive{position:fixed;z-index:32;pointer-events:none;transition:width .34s cubic-bezier(.2,.76,.22,1),height .34s cubic-bezier(.2,.76,.22,1),left .34s cubic-bezier(.2,.76,.22,1),top .34s cubic-bezier(.2,.76,.22,1)}
+#folioLive::before{content:'';position:absolute;inset:-22% -19%;background:radial-gradient(ellipse,#f9c46888 12%,#f8b45155 48%,#ebb65711 64%,transparent 73%);animation:exposeGold 2.85s cubic-bezier(.45,.02,.53,.98) infinite alternate}
+.folioCard{position:absolute;inset:0;display:grid;place-items:center;filter:drop-shadow(0 18px 26px #000b) drop-shadow(0 0 16px #f4ba5563)}
+.folioCard canvas{width:100%;height:100%;object-fit:contain;min-width:0;min-height:0;animation:breathePaper 2.85s cubic-bezier(.45,.02,.53,.98) infinite alternate}
+@keyframes exposeGold{from{opacity:.64;scale:.98}to{opacity:1;scale:1.04}}
+@keyframes breathePaper{from{scale:.994}to{scale:1.006}}
+body.exposing #photo,body.exposing #pageCanvas,body.exposing #printLift{visibility:hidden!important}
+body.exposing :is(#wingStage,#transport,#stage,.proofArea){pointer-events:none}
+body.presented #folioLive:before{animation:none}
+#folioScene{position:fixed;inset:80px 0 30px;isolation:isolate;overflow:hidden;z-index:48;background:#111112;color:#f5ebdb;container-type:size}
+#folioScene .orbit{position:absolute;left:40%;top:16%;width:48%;height:68%;transform-style:preserve-3d;transition:transform .65s cubic-bezier(.18,.75,.22,1)}
+#folioScene .orbit:before{content:'';position:absolute;inset:3% 2%;border:1px solid #e6c08440;border-radius:50%;box-shadow:0 0 0 9px #ffdeac03,inset 0 0 100px #c7842512}
+.orbitCard{position:absolute;display:grid;place-items:center;width:min(12cqw,20cqh);height:min(14cqw,22cqh);translate:-50% -50%;transform:rotate(var(--tilt));pointer-events:none}
+.orbitCard canvas{max-width:100%;max-height:100%;width:auto;height:auto;min-width:0;min-height:0;object-fit:contain;box-shadow:0 9px 18px #0009,0 1px 5px #0006;outline:1px solid #fff2}
+.orbitCore{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#edce9b}
+.orbitCore svg{width:clamp(34px,6cqh,60px);fill:none;stroke-width:1.7;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+.orbitCore strong{font:400 clamp(36px,9cqh,94px)/1.08 Georgia,serif;font-variant-numeric:lining-nums;color:#f6e8d5}
+.orbitCore small{font-size:13px;letter-spacing:3px;color:#b9a990}
+.solo .orbitCard{width:43cqw;height:71cqh}
+.solo .orbitCore{display:none}
+.finalCopy{position:absolute;left:9%;top:50%;translate:0 -50%;width:23%;display:flex;flex-direction:column;align-items:flex-start}
+.finalCopy small{font-size:13px;letter-spacing:1px;color:#c5ab81;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;line-height:1.6}
+.finalCopy h2{margin:8px 0 clamp(20px,5cqh,54px);font-size:clamp(27px,3cqw,54px);letter-spacing:.04em;font-weight:450;line-height:1.35;color:#f8edda}
+#folioScene button{font-size:14px;min-height:38px;border-radius:9px;white-space:nowrap;letter-spacing:.04em}
+#folioScene .nextRoll{background:#e8c588;color:#271c0c;padding:0 18px;height:44px;font-weight:600;box-shadow:inset 0 1px #fff6,0 3px 12px #0005}
+#folioScene .seeRoll,#folioScene .backToPrint{background:none;border:none;color:#bcb4a8;padding:0}
+#folioScene .seeRoll{margin:9px 0 0 3px;font-size:13px}
+#folioScene .backToPrint{position:absolute;top:2%;left:3%;font-size:12px}
+#folioScene button:hover{filter:brightness(1.13)}
+.finishedRoll{position:relative;width:min(7cqw,12cqh);aspect-ratio:.6;margin:0 0 clamp(18px,4cqh,44px);filter:drop-shadow(5px 16px 14px #0009)}
+.finishedRoll .cartridge{position:absolute;inset:0;width:100%;height:100%;transition:transform .46s cubic-bezier(.18,.75,.22,1)}
+body.still :is(#folioLive,.folioCard canvas,.orbit,.finishedRoll .cartridge),body.still #folioLive:before{transition:none!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){#folioLive,#folioLive:before,.folioCard canvas,.orbit,.finishedRoll .cartridge{transition:none!important;animation:none!important}}
+
+body.exposing #strip .tile.sel:not(.exposingFrame){box-shadow:none;border-color:transparent}
+body.exposing #strip .tile.exposingFrame{box-shadow:0 0 0 1.5px var(--paper);border-color:#e6c399}
+#folioScene .orbitCore svg{height:clamp(34px,6cqh,60px);filter:drop-shadow(0 1px 9px #f1bd532e)}
+#folioScene .orbitCore svg path{stroke-dasharray:44;stroke-dashoffset:0}
+body:not(.still) #folioScene .orbitCore svg path{animation:markDone .42s .91s cubic-bezier(.15,.83,.2,1) backwards}
+@keyframes markDone{from{stroke-dashoffset:44}to{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){#folioScene .orbitCore svg path{animation:none!important}}

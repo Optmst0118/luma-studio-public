@@ -25,6 +25,7 @@ function clearArrival(){
 function finishArrival(){
  if(!arrivalLayer)return
  const layer=arrivalLayer;arrivalLayer=null
+ if(flight?.coilRoute){layer.remove();return}
  for(const a of layer.getAnimations())a.cancel()
  if(reduced()||room!=='edit'){layer.remove();return}
  const a=layer.animate([{opacity:1},{opacity:0}],{duration:210*motionFactor(),easing:travelEase})
@@ -33,9 +34,10 @@ function finishArrival(){
 function updateArrival(f,source=null){
  if(!f||room!=='edit'||f.id!==id||!resetView||!img.hidden)return
  const src=source||developedPhoto(f)
- if(!usable(src)||arrivalLayer?._source===src)return
+ if(!usable(src))return
  const box=fitRect(editBounds(),aspect(src))
  if(!box)return
+ if(arrivalLayer?._source===src){sizeLayer(arrivalLayer,box);return}
  const layer=captureSurface(src,box)
  if(!layer)return
  layer.className='arrivalLayer';layer._source=src
@@ -67,6 +69,20 @@ async function receiveArrival(v){
    }
    return
   }
+  if(v.rawDraft&&v.interactive&&room==='edit'&&overlay===-1&&!aiMode&&device&&!flight?.handing){
+   // A default Bayer preview already has identical comparison and output
+   // planes. Let the user start grading it while AHD runs in the background.
+   Object.assign(f,{w:v.frameW,h:v.frameH,linearRaw:true,peak:v.peak})
+   if(v.autoHDR&&defaultRaw(f)){Object.assign(d,{hdr:true,fill:0,compress:0});f.applied=copy(d)}
+   paintPair(bytes,bytes,{w:v.w,h:v.h})
+   w=v.w;h=v.h;lastFast=true;frameGeometry=geometryKey(d)
+   renderedId=id;resetView=false;clearArrival()
+   $('photo').hidden=false;$('loading').hidden=true
+   fit();statusText();resumeTravel()
+   if([0,5].includes(panel))showPanel()
+   return
+  }
+  if(v.rawDraft){const layer=p3Surface({bytes,W:v.w,H:v.h});if(sheetVisible()&&refreshProof&&!contactMode)previewOnPaper(f,layer);else updateArrival(f,layer);return}
   rememberProof(f,p3Surface({bytes,W:v.w,H:v.h}),Math.max(v.w,v.h),key)
   if(sheetVisible()&&refreshProof)previewOnPaper(f)
   else updateArrival(f)
@@ -77,13 +93,13 @@ function warmSurfaces(){
  proofPlan=requestAnimationFrame(()=>{
   proofPlan=0
   const editing=room==='edit',paper=room==='print'||room==='output'
-  const center=active(),requested=new Map(),add=(f,limit,fullFrame=false)=>{
-   if(!f)return
+  const center=active(),requested=new Map(),add=(f,limit,fullFrame=false,baked=false)=>{
+   if(!f||baked&&bankHit(f))return
    const params=fullFrame?fullGeometry(f.d):f.d,key=signatureFor(f,params)+(fullFrame?'|full':'')
    const stored=fullFrame?cropAsset:developedFrames.get(f.id)
-   if(stored?.key===key&&stored.limit>=limit)return
+   if(!baked&&stored?.key===key&&stored.limit>=limit)return
    if((surfaceErrors.get(key)||0)>performance.now())return
-   if(!requested.has(key))requested.set(key,{id:f.id,d:params,key,limit,fullFrame})
+   if(!requested.has(key))requested.set(key,{id:f.id,d:params,key,limit,fullFrame,baked,autoHDR:baked&&defaultRaw(f)})
   }
   if(center&&!overview&&(editing||paper)){
    const size=Math.min(3072,Math.max(2304,Math.ceil(Math.max(canvas.clientHeight,canvas.clientWidth)*devicePixelRatio*1.35/256)*256))
@@ -96,7 +112,13 @@ function warmSurfaces(){
     for(const f of sheetRows().slice(sheetIndex*n,(sheetIndex+1)*n))add(f,1280)
    }else if($('showSides').checked||editing){
     const i=sequence.indexOf(center)
-    for(const dir of [1,-1])add(adjacent(sequence,i,dir),size)
+    for(const dir of (editing?stepAhead(i):[1,-1])){
+     if(Math.abs(dir)>=sequence.length)continue
+     const f=adjacent(sequence,i,dir)
+     if(!f||f===center)continue
+     const bake=editing&&isNegative(f)&&!(f.d.model>=0)
+     if(bake||Math.abs(dir)===1)add(f,bake?f._safeSize||previewLimit():size,false,bake)
+    }
     if(paper)for(const key of deckKeys)if(key!==id){const extra=recordsById.get(key);if(extra&&!isNegative(extra))add(extra,1280)}
    }
   }
@@ -111,7 +133,7 @@ function warmSurfaces(){
   for(const job of requested.values()){
    const serial=++proofSerialNo
    surfaceJobs.set(serial,job);keep.push(serial)
-   fresh.push({id:job.id,d:job.d,serial,limit:job.limit,fullFrame:job.fullFrame})
+   fresh.push({id:job.id,d:job.d,serial,limit:job.limit,fullFrame:job.fullFrame,baked:job.baked,autoHDR:job.autoHDR,shared:bridgeEnabled})
   }
   const token=keep.join(',')
   if(token!==proofPlanKey){send({op:'surfaces',new:fresh,keep});proofPlanKey=token}
@@ -149,6 +171,7 @@ async function receiveSurface(v){
    return
   }
   if(job.key!==signatureFor(f))return
+  if(v.baked&&!v.baked.whole)bankView(f,job.key,orig||bytes,bytes,{w:v.w,h:v.h,hist:v.baked.hist,peakEV:v.baked.peakEV},v.baked)
   rememberProof(f,p3Surface({bytes,W:v.w,H:v.h}),job.limit,job.key)
   if(id===v.id&&refreshProof&&sheetVisible())previewOnPaper(f)
   if(sheetVisible()&&contactMode)contactPaint.get(v.id)?.(developedPhoto(f))
@@ -376,10 +399,10 @@ function zoneColor(k,def){
  const y=rgb[0]*.2289746+rgb[1]*.6917385+rgb[2]*.0792869
  return [...rgb.map(c=>(c-y)*power),0]
 }
-function liveGrade(){
+function liveGrade(tile=false){
  const raw=active()?.linearRaw
  if(isNegative(active())&&!raw)return false
- const g=liveGPU,orig=$('orig'),target=$('out')
+ const g=liveGPU,orig=$(tile?'tileB':'orig'),target=$(tile?'tileA':'out')
  if(!g||!device||g.gpu!==device||!$('gpuPreview').checked||![0,5,7].includes(panel)||room!=='edit'||renderedId!==id||
     !orig._setup||!target._setup||!orig._pixels||resetView||frameGeometry!==geometryKey(d)||whole||aiMode||overlay!==-1||inspectExposure||gamutWarning||
     d.rollLook||d.film&&d.amount||d.stats&&d.match||d.masks?.length||d.palette||d.emulsion||

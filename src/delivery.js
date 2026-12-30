@@ -50,11 +50,12 @@ function mountedDetails(){
 function positionDelivery(){
  const seal=$('deliverySeal')
  if(!seal||seal.hidden||room!=='output')return
- const rect=focusBox(false,sheetVisible())?.box||getBox(canvas),area=getBox(canvas)
+ const rect=folio?.shown?getBox(folio.live):focusBox(false,sheetVisible())?.box||getBox(canvas),area=getBox(canvas)
  seal.style.left=Math.round(cap(rect.x+rect.width-28,area.left+5,area.right-57))+'px'
  seal.style.top=Math.round(cap(rect.y+rect.height-28,area.top+5,area.bottom-57))+'px'
 }
 function resetDelivery(){
+ releaseFolio()
  clearTimeout(sealClock);clearTimeout(sealFinish)
  const seal=$('deliverySeal');if(!seal)return
  seal.hidden=true;seal.className=''
@@ -76,6 +77,7 @@ function stackDelivery(){
   n._sweep?.cancel()
   n._pack=n.animate([{transform:old,opacity:1},{transform:'translate3d('+x+'px,'+y+'px,0) rotateZ(0deg) scale('+k+')',opacity:0}],{duration:reduced()?0:485*motionFactor(),delay:reduced()?0:Math.min(120,index*18)*motionFactor(),fill:'both',easing:routeCurve})
  }
+ mountFolio(delivery)
  seal.hidden=false;seal.className='running';seal.setAttribute('aria-label',menuLang('查看导出进度','View progress'))
  seal.style.setProperty('--completion','0')
  seal.lastElementChild.textContent='0%'
@@ -86,6 +88,7 @@ function stackDelivery(){
 function deliveryUpdate(v,r){
  const seal=$('deliverySeal')
  if(!seal||seal.hidden)return
+ advanceFolio(v,r)
  const bar=$('receiptBar')
  const fraction=v.done&&count&&!failed&&!v.cancelled?1:bar.hasAttribute('value')?bar.value/Math.max(1,bar.max):0
  r.fraction=Math.max(r.fraction||0,cap(fraction))
@@ -102,6 +105,8 @@ function deliveryUpdate(v,r){
   if(!success)toast($('receiptTitle').textContent+' · '+menuLang('查看详情','Details'))
   sealFinish=setTimeout(()=>{
    if(delivery!==r||seal.hidden)return
+   if(success&&folio)return presentFolio()
+   releaseFolio()
    if(reduced())return resetDelivery()
    const fade=seal.animate([{opacity:1},{opacity:0}],{duration:200,easing:travelEase})
    
@@ -112,7 +117,7 @@ function deliveryUpdate(v,r){
    }
    document.body.classList.remove('delivering')
    fade.onfinish=()=>{if(delivery===r){seal.hidden=true;queueWings()}}
-  },success?2050:3900)
+  },success?(reduced()?0:790*motionFactor()):2350)
  },reduced()?0:Math.max(210,590*motionFactor()-(performance.now()-sealAt)))
 }
 function outputReady(){

@@ -68,18 +68,20 @@ function configure(ctx,hdr){
 }
 function dispatch(ctx,width,height,bytes,hdr,readback,ev=0,warn=false,tone=null){
  let tex=ctx._frame
- if(!tex||tex.width!==width||tex.height!==height){
-  tex?.destroy();ctx._frame=tex=device.createTexture({size:[width,height],format:'rgba16uint',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
-  ctx._last=null
- }
- if(ctx._last!==bytes){
-  const rows=Math.max(1,Math.floor(surfacePart/(width*8)))
-  for(let y=0;y<height;y+=rows){
-   const h=Math.min(rows,height-y)
-   device.queue.writeTexture({texture:tex,origin:[0,y,0]},bytes.subarray(y*width*4,(y+h)*width*4),{bytesPerRow:width*8},[width,h])
+ const bank=developedRAM.get(id)
+ if(!readback&&['orig','out'].includes(ctx.canvas.id)&&bank&&(bytes===bank.a||bytes===bank.b)&&width===bank.w&&height===bank.h){
+  const ready=warmTexture(bytes,width,height)
+  if(ready){
+   if(tex!==ready&&!ctx._shared)tex?.destroy()
+   tex=ctx._frame=ready;ctx._shared=true;ctx._last=bytes
   }
-  ctx._last=bytes
  }
+ if(!tex||tex.width!==width||tex.height!==height||(ctx._shared&&ctx._last!==bytes)){
+  if(!ctx._shared)tex?.destroy()
+  ctx._shared=false;ctx._last=null
+  tex=ctx._frame=device.createTexture({size:[width,height],format:'rgba16uint',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+ }
+ if(ctx._last!==bytes){uploadRGB(tex,bytes,width,height);ctx._last=bytes}
  const uniform=ctx._uniform??=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
  device.queue.writeBuffer(uniform,0,new Float32Array([hdr?1:0,ev,warn?1:0,0,...(tone||[0,0,0,0])]))
  if(ctx._bound!==tex){
@@ -201,6 +203,7 @@ function tryTone(){
  }catch{rawToneFrame=null;return false}
 }
 function releaseSurfaces(){
+ freeMaterial()
  rawToneFrame=null;toneRequests.clear()
  recentBases.clear()
  previewTransfer?.abort();baseTransfer?.abort()
@@ -209,8 +212,10 @@ function releaseSurfaces(){
   const surface=$(key)
   if(!surface._setup){surface._pixels=null;continue}
   const ctx=surface.getContext('webgpu')
-  ctx._frame?.destroy();ctx._frame=ctx._last=surface._pixels=null
+  if(!ctx._shared)ctx._frame?.destroy()
+  ctx._shared=false;ctx._frame=ctx._last=ctx._bind=ctx._bound=surface._pixels=null
  }
+ trimTextures(ramBudget<512?0:720*1048576)
 }
 function paintPair(a,b,v){
  rawToneFrame=null
@@ -221,7 +226,7 @@ function paintPair(a,b,v){
   if(!device||orig._pixels!==a||orig._hdr!==!!d.hdr||orig.dataset.mode!==outputMode)paintFrame('orig',a,v.w,v.h,!!d.hdr)
   paintFrame('out',b,v.w,v.h,!!d.hdr&&overlay===-1,request?.values)
  }
- try{paint()}catch(e){
+ try{paint();if(device&&!v.fast)trimTextures()}catch(e){
   if(!device)throw e
   driverError=String(e);device=null;outputMode='fallback';extended=false;paint();describeScreen()
  }

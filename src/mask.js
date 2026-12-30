@@ -93,12 +93,17 @@ function scheduleQuick(delay=175){
 }
 
 let tileSeq=0,tileTimer,tileKey='',tileBounds=null,lastFast=false
+let tileIdentity=''
+function onDetail(){
+ return !!(tileBounds&&!$('pixel').hidden&&tileIdentity===id+'/'+geometryKey(d)&&room==='edit'&&!resetView&&!aiMode&&overlay===-1)
+}
 function clearDetail(){
  $('zoom').title='按原片像素查看 · 100%'
  clearTimeout(tileTimer);tileKey='';tileBounds=null;tileSeq++;$('pixel').hidden=true
 }
 function detailView(k){
  const [W,H]=outputSize(false),zoom=actualZoom()
+ if((ticket!==seq||lastFast)&&onDetail()&&z*devicePixelRatio>1.035)return
  if(aiMode||!id||ticket!==seq||lastFast||resetView||z*devicePixelRatio<=1.035||W<=w+1||room==='roll'||room==='print'||printMode){clearDetail();return}
  if(tileBounds){
   let [x,y,tw,th]=tileBounds,cut=Math.max(0,Math.min(1,(k-x)/tw))
@@ -121,6 +126,7 @@ async function applyTile(v){
   paintFrame('tileB',a,v.w,v.h,!!d.hdr);paintFrame('tileA',b,v.w,v.h,!!d.hdr&&overlay===-1)
   let [x,y,tw,th]=tileBounds=v.bounds
   Object.assign($('pixel').style,{left:x*100+'%',top:y*100+'%',width:tw*100+'%',height:th*100+'%'})
+  tileIdentity=id+'/'+geometryKey(d)
   $('pixel').hidden=false;draw();$('zoom').title='原片细节已加载 · 点击查看 100%'
  }catch{toast('局部预览加载失败')}
 }

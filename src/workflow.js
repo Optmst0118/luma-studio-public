@@ -12,7 +12,6 @@ function goRoom(next){
  }
  if(next==='output'&&room!=='output')outputOrigin=room
  room=next;queueMasks()
- if(room==='edit')updateArrival(active())
  if(room==='edit'&&panel===3)prepareCrop()
  warmSurfaces()
  if(next==='edit'&&panelStale)showPanel()
@@ -29,7 +28,7 @@ function goRoom(next){
  if(files.length>144)requestFilmThumbs()
  if(next==='roll'&&!overview){tiles();if($('rollCanvas').dataset.photo!==id||$('rollCanvas').dataset.render!==String(seq)||$('rollCanvas').hidden)updateRoll(true);if(id)showFilmFrame('grid')}
  if(next==='edit'||next==='output'){
-  requestAnimationFrame(()=>{if(id&&!resetView)fit()})
+  requestAnimationFrame(()=>{if(!id||room!==next)return;if(!resetView)fit();else if(room==='edit')updateArrival(active())})
  }
 }
 function toggleSelection(){

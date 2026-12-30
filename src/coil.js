@@ -323,7 +323,7 @@ function coilFrameBox(c,b){
  return {x:left,y:top,width:right-left,height:bottom-top}
 }
 function editCoilFrame(c,b){
- const box=coilFrameBox(c,b),source=b.firstElementChild
+ const box=coilFrameBox(c,b),source=preparedPhoto(active(),b.firstElementChild)||b.firstElementChild
  coilBookmark={path:c.r.path,index:+b.dataset.n,cols:c.cols,scroll:c.well.scrollTop,shift:c.shift,
   pointer:{...c.pointer},cache:c.cache,generation:c.generation,rail:c.rail}
  const layer=!reduced()&&captureSurface(usable(source)?source:preparedPhoto(active()),box)
@@ -332,10 +332,19 @@ function editCoilFrame(c,b){
  goRoom('edit');overview=resumeAlbum=false;albumActions()
  showFilmFrame('strip',id,true);clearTimeout(rollRenderTimer)
  if(layer){
-  const f=openFlight({type:'route',key:id,fromRoom:'roll',el:layer})
-  const to=focusBox(false,false,aspect(layer))?.box
-  const anim=travelLayer(layer,box,to,435*motionFactor(),routeCurve)
-  if(anim)anim.onfinish=()=>holdForReal(f);else endFlight()
+  const f=openFlight({type:'route',key:id,fromRoom:'roll',el:layer,coilRoute:true})
+  // Measure after the shelf and inspector have changed layout. The hand-off
+  // uses the same fitted content box as draw(), including any crop/rotation.
+  requestAnimationFrame(()=>{
+   if(f!==flight||room!=='edit'||id!==f.key)return
+   if(!resetView)fit()
+   const [W,H]=outputSize(false)
+   const ratio=(!resetView&&renderedId===id)?w/h:d.ratio||(active().w&&active().h?W/H:aspect(layer))
+   layer._landingRatio=ratio
+   const to=fitRect(editBounds(),ratio)
+   const anim=travelLayer(layer,box,to,435*motionFactor(),routeCurve)
+   if(anim)anim.onfinish=()=>holdForReal(f);else endFlight()
+  })
  }
  render()
 }

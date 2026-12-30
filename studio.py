@@ -22,11 +22,11 @@ def pixels(a,gain,p,shared=False):
   preview_maps[p.name]=mapping
   return name
  tmpfile=p.with_suffix('.part');buf.tofile(tmpfile);os.replace(tmpfile,p);return p.name
-def write_source(a,d,f,k,path,coords=None):
+def write_source(a,d,f,k,path,coords=None,shared=False):
  if k in rawdev.calibration:
   rgb,gain=rawdev.develop(a,k,{})
-  pixels(rgb,gain,path)
- else:pixels(a,source_gain(a,d,f,k,coords),path)
+  return pixels(rgb,gain,path,shared)
+ return pixels(a,source_gain(a,d,f,k,coords),path,shared)
 
 def source_gain(a,d,f,k,coords=None):
  aux=hdr.maps(f,k)
@@ -148,6 +148,21 @@ def add(files,replace=False,start=None,origin='',resume=False,scan_key=None):
 # Share one decode between the current view and a pending adjacent proof.
 # Do not lock during decoding: independent HEIC / RAW jobs can use other cores.
 inflight={}
+def memory_free():
+ # Keep RAM available for other applications, export buffers and Windows.
+ if os.name=='nt':
+  import ctypes
+  v=(ctypes.c_ulonglong*8)()
+  v[0]=ctypes.sizeof(v)
+  if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(v)):return v[2]//1048576
+ return 4096
+def preview_size(a,limit):
+ h,w=a.shape[:2]
+ return small(a,min(limit,round(max(h,w)*((13500000 if limit>3840 else 9500000)/(h*w))**.5)))
+def cache_budget():
+ free=memory_free()
+ return min(5120,max(512,free-3400))*1048576
+
 def full(k,f=None):
  if f is None:f=paths[k]
  if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
@@ -162,8 +177,8 @@ def full(k,f=None):
   a=read_negative(f,k) if f.suffix[1:].lower() in RAW else decode(f)
   darkroom.source_sizes[k]=(a.shape[1],a.shape[0])
   with decode_lock:
-   budget=1536*1024*1024
-   while cache and (len(cache)>=6 or sum(v.nbytes for v in cache.values())+a.nbytes>budget):
+   budget=cache_budget()
+   while cache and (len(cache)>=36 or sum(v.nbytes for v in cache.values())+a.nbytes>budget):
     cache.pop(next(iter(cache)))
    if a.nbytes<=budget:cache[k]=a
   task.set_result(a)
@@ -208,16 +223,30 @@ def proof_worker(q,f):
  if obsolete():return
  try:
   if not f or ident(f)!=k:raise ValueError('Source changed')
-  limit=max(768,min(4096,int(q['limit'])))
+  limit=max(768,min(4608,int(q['limit'])))
+  baked=bool(q.get('baked'));info=None
+  if baked and (busy.locked() or memory_free()<3600):emit(surface=serial,id=k,failed='busy');return
   src=cache.get(k)
-  if src is None:raw=preview_region(f,d,limit)
+  if src is None:raw=None if baked else preview_region(f,d,limit)
   if obsolete():return
   if src is not None or raw is None:
-   if src is None:src=full(k)
+   if src is None:
+    try:
+     rawdev.arrival.needed=lambda:active_preview[0] and active_preview[0]['id']==k
+     if baked:rawdev.arrival.show=lambda raw:camera_pool.submit(early_raw,f,k,q,raw) if active_preview[0] and active_preview[0]['id']==k else None
+     src=full(k)
+    finally:rawdev.arrival.show=None
    if obsolete():return
-   raw=small(geometry(src,d,False),limit)
+   if baked and k in rawdev.calibration:
+    H,W=src.shape[:2]
+    info=dict(w=W,h=H,exif=metadata(f),**rawdev.info(k))
+    if q.get('autoHDR') and info['peak']>1:
+     d={**d,'hdr':True,'compress':0,'fill':0}
+     info['autoHDR']=True
+   raw=preview_size(geometry(src,d,False),limit)
    del src
   scene=cached_scene(k,d)
+  plain=info and scene is None and overlay_safe(q,d)
   buffer,d,aux=rawdev.prepare(raw,k,d,hdr.maps(f,k))
   a=process(scene_mix(buffer,scene,d) if scene is not None else buffer,d,False)
   if obsolete():return
@@ -225,12 +254,13 @@ def proof_worker(q,f):
   if obsolete():return
   # Released by the reader after the last chunk. Never reuse a name mid-read.
   out=genid('proof'+str(serial)).with_suffix('.pix')
-  pixels(b,gain,out)
+  name=pixels(b,gain,out,q.get('shared',False))
   base=None
-  if q.get('fullFrame'):
+  if info:info.update(hist=meter(b),peakEV=float(gain.max()) if gain is not None else 0,whole=scene is not None,budget=min(1280,max(96,(memory_free()-3200)//3)))
+  if q.get('fullFrame') or (info and not plain):
    base=genid('plain'+str(serial)).with_suffix('.pix')
-   write_source(raw,d,f,k,base)
-  emit(surface=serial,id=k,w=b.shape[1],h=b.shape[0],file=out.name,base=base and base.name)
+   base=write_source(raw,d,f,k,base,shared=q.get('shared',False))
+  emit(surface=serial,id=k,w=b.shape[1],h=b.shape[0],file=name,base=base,baked=info)
  except Exception as e:
   if not obsolete():emit(surface=serial,id=k,failed=log(e))
 
@@ -293,6 +323,24 @@ def camera_arrival(f,k,q):
  name=pixels(image,None,genid('afterc'+str(q['ticket']%2)).with_suffix('.pix'),q.get('shared',False))
  emit(arrival=q['ticket'],camera=True,id=k,w=image.shape[1],h=image.shape[0],file=name)
 
+camera_pool=ThreadPoolExecutor(1,thread_name_prefix='arrival')
+active_preview=[None]
+def early_raw(f,k,q,raw):
+ q=active_preview[0]
+ if not q or q['id']!=k or q.get('detail') or q.get('zoomAI') or q.get('fast'):return
+ d=q['d']
+ # Automatic selections can wait on full(k). Never request them recursively.
+ if d.get('masks') or palette.options(d)[0] or cached_scene(k,d) is not None:return
+ src=preview_size(geometry(raw,d,False),min(4608,max(1600,int(q.get('limit',3072)))))
+ if q.get('autoHDR') and rawdev.info(k)['peak']>1:d={**d,'hdr':True,'compress':0,'fill':0}
+ a,tuned,aux=rawdev.prepare(src,k,d,hdr.maps(f,k))
+ b,gain=hdr.finish(process(a,tuned),tuned,aux)
+ if q is not active_preview[0]:return
+ ticket=q['ticket']
+ name=pixels(b,gain,genid('afterp'+str(ticket%2)).with_suffix('.pix'),q.get('shared',False))
+ emit(arrival=ticket,rawDraft=True,interactive=bool(overlay_safe(q,d)),frameW=raw.shape[1]*2,frameH=raw.shape[0]*2,autoHDR=d is not q['d'],peak=rawdev.info(k)['peak'],id=k,w=b.shape[1],h=b.shape[0],file=name)
+def overlay_safe(q,d):
+ return q.get('overlay',-1)==-1 and not set(d).difference(('rating','hdr','compress','fill','strength')) and d.get('hdr') and not d.get('compress') and not d.get('fill') and d.get('strength',100)==100
 def previewloop():
  prev=None;big=None;stream=None;original=None;bases={};proxy=None
  stages={}
@@ -310,10 +358,10 @@ def previewloop():
      stream=large_source(f)
      if stream is None:
       if k not in cache and q.get('arrival') and f.suffix[1:].lower() in RAW:
-       try:camera_arrival(f,k,q)
-       except Exception:pass
-      if not requests.empty():continue
-      big=full(k)
+       camera_pool.submit(camera_arrival,f,k,q)
+       rawdev.arrival.show=lambda raw:camera_pool.submit(early_raw,f,k,q,raw)
+      try:big=full(k)
+      finally:rawdev.arrival.show=None
      prev=k
     if stream is not None:
      width,height=stream.width,stream.height
@@ -324,11 +372,12 @@ def previewloop():
     original=rawdev.preview(original,k)
     palette.prime(k,original)
     source=rawdev.info(k) if k in rawdev.calibration else hdr.info(f,k)
-    emit(info=k,w=width,h=height,exif=metadata(f),stats=stats(original),**source)
+    if q.get('autoHDR') and source.get('peak',1)>1 and k in rawdev.calibration:d={**d,'hdr':True,'compress':0,'fill':0}
+    emit(info=k,autoHDR=d is not q['d'],w=width,h=height,exif=metadata(f),stats=stats(original),**source)
    scene=cached_scene(k,d)
    # A newly focused frame can be developed while the full sensor-resolution
    # crop and comparison original are still pending. Never send this as final.
-   if q.get('arrival') and not q.get('detail') and not q.get('zoomAI') and not q.get('fast') and max(width,height)>2000 and requests.empty():
+   if k not in rawdev.calibration and q.get('arrival') and not q.get('detail') and not q.get('zoomAI') and not q.get('fast') and max(width,height)>2000 and requests.empty():
     try:
      source=small(geometry(big,d,False),1360) if stream is None else stream_pixels(stream_geometry(stream,d),1360)
      src,tuned,aux=rawdev.prepare(source,k,d,hdr.maps(f,k))
@@ -363,20 +412,14 @@ def previewloop():
     continue
    if not requests.empty():continue
    fast=q.get('fast',False);patch=q.get('zoomAI',False);key=aikey(k,d)
-   limit=(832 if d.get('masks') or d.get('emulsion') or palette.options(d)[0] else 1024) if fast else min(4608,max(1600,int(q.get('limit',2880))))
+   limit=min(4608,max(1600,int(q.get('limit',2880))))
    base=(k,key[5:11],limit,patch,key[:5] if patch else None)
+   plain=not patch and scene is None and k in rawdev.calibration and overlay_safe(q,d)
    if base in bases:
-    raw,before,baseline_version,coords=bases[base]
+    raw,before,baseline_version,coords,base_name,identity=bases[base]
    else:
     coords=None
-    if fast and not patch:
-     # Pan/crop against a reusable 16-bit proxy. The trailing task always
-     # crops the source at native resolution before reducing it for display.
-     if proxy is None:
-      proxy=stream_pixels(stream,2176) if stream is not None else small(big,2176)
-     raw=small(geometry(proxy,d,False),limit)
-     if not raw.flags.c_contiguous:raw=np.ascontiguousarray(raw)
-    elif stream is not None:
+    if stream is not None:
      geo=stream_geometry(stream,d);gw,gh=geo.width,geo.height
      if patch:
       n=128 if d.get('model')==5 else int(d.get('patch',384))
@@ -401,7 +444,17 @@ def previewloop():
      bases.pop(evict)
     index=next(i for i in range(5) if genid('before'+str(i)).with_suffix('.pix') not in [b[1] for b in bases.values()])
     before=genid('before'+str(index))
-    before=before.with_suffix('.pix');write_source(raw,d,paths[k],k,before,coords);baseline_version=ticket;bases[base]=raw,before,ticket,coords
+    before=before.with_suffix('.pix');baseline_version=ticket
+    identity=None
+    if plain:
+     rgb0,g0=rawdev.develop(raw,k,{})
+     base_name=pixels(rgb0,g0,before,q.get('shared',False))
+     identity=(meter(rgb0),float(g0.max()));del rgb0,g0
+    else:base_name=write_source(raw,d,paths[k],k,before,coords,q.get('shared',False))
+    bases[base]=raw,before,ticket,coords,base_name,identity
+   if plain and identity:
+    if requests.empty():emit(render=ticket,id=k,same=True,gpuTone=False,whole=False,hist=identity[0],peakEV=identity[1],fast=fast,version=baseline_version,before=base_name,after=base_name,ai=False,w=raw.shape[1],h=raw.shape[0],ms=round(1000*(time.perf_counter()-t)))
+    continue
    stage=None
    cacheable=not patch and scene is None and (d.get('masks') or d.get('hdr') or k in rawdev.calibration)
    has=patch and key in samples
@@ -410,10 +463,9 @@ def previewloop():
     # Cache the unmasked image and RAW gain before any local or HDR operation.
     upstream={field:value for field,value in d.items() if field not in ('masks','hdr','strength','headroom','fill','compress','synthetic')}
     needs_gain=bool(d.get('hdr') or any(m.get('type')=='gain' for m in d.get('masks',[])))
-    stamp=(k,baseline_version,fast,needs_gain,json.dumps(upstream,sort_keys=True,separators=(',',':')))
-    # Dragging and the settled view have independent caches. All entries are
-    # local to one photo, crop, size and fixed upstream adjustments.
-    stage=stages.setdefault(fast,{})
+    stamp=(k,baseline_version,needs_gain,json.dumps(upstream,sort_keys=True,separators=(',',':')))
+    # One native-resolution pipeline across press, motion and release.
+    stage=stages.setdefault(False,{})
     if stamp!=stage.get('stamp'):
      sensor=(baseline_version,needs_gain,tuple(d.get(s) for s in ('ev','warm','tint','high','rawRecovery')))
      if k in rawdev.calibration and stage.get('sensor')==sensor:
@@ -424,7 +476,7 @@ def previewloop():
       stage.update(sensor=sensor,rgb=a,aux=aux)
      if not fast and not requests.empty():continue
      stage.pop('layers',None)
-     stage.update(base=process(a,tuned,fast),stamp=stamp)
+     stage.update(base=process(a,tuned,False),stamp=stamp)
     b=stage['base'].copy();aux=stage['aux']
    else:
     raw,d,aux=rawdev.prepare(raw,k,d,hdr.maps(paths[k],k))
@@ -434,16 +486,17 @@ def previewloop():
      a=blend(raw,b,d)
     elif not patch and scene is not None:a=scene_mix(raw,scene,d)
     else:a=raw
-    b=process(a,d,fast,coords if patch and d.get("model",-1)<3 else None)
+    b=process(a,d,False,coords if patch and d.get("model",-1)<3 else None)
    if not fast and not requests.empty():continue
    histogram=[]
+   same=bool(plain)
    direct=bool(fast and q.get('gpuTone') and aux.get('rawGain') is not None and d.get('hdr') and not patch and q.get('overlay',-1)==-1 and not any(m.get('boost') for m in d.get('masks',[])))
    if direct:d={**d,'strength':100,'fill':0,'compress':0}
    b,gain=hdr.finish(b,d,aux,q.get("overlay",-1),coords if patch else None,preview=lambda c:histogram.extend(meter(c)),stage=stage)
    if not fast and not requests.empty():continue
    after=genid('after'+('f'+str(ticket%4) if fast else 'h'+str(ticket%2))).with_suffix('.pix')
-   result=pixels(b,gain,after,q.get('shared',False))
-   emit(render=ticket,id=k,gpuTone=direct,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=before.name,after=result,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.perf_counter()-t)))
+   result=base_name if same else pixels(b,gain,after,q.get('shared',False))
+   emit(render=ticket,id=k,same=same,gpuTone=direct,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=base_name,after=result,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.perf_counter()-t)))
   except Exception as e:
    prev=None
    emit(error=log(e),bad=q.get('ticket'),tileError=bool(q.get('detail')))
@@ -600,6 +653,17 @@ def output(k,d,q,dest):
    tmpfile.rename(path)
  finally:tmpfile.unlink(missing_ok=True)
  return path
+def receipt_image(path):
+ # Make a small display-only reference to the actual print. It contains no
+ # EXIF, and is never read back into the editor or used for the next export.
+ try:
+  import base64
+  with Image.open(path) as im:
+   im.draft('RGB',(480,480));im.thumbnail((860,860))
+   dst=BytesIO()
+   im.convert('RGB').save(dst,'JPEG',quality=90)
+   return base64.b64encode(dst.getvalue()).decode('ascii')
+ except Exception:return None
 def contacts(q,dest):
  cfg=q['layout'];n=int(cfg['perPage']);batch=q['batch']
  if n not in (6,12):raise ValueError('无效的印样规格')
@@ -629,7 +693,7 @@ def contacts(q,dest):
    out=unique(dest,'Luma-Contact-%02d'%page,'.jpg')
    temp.rename(out)
    receipts[str(out)]=out
-   emit(saved=part[0]['id'],path=str(out),printable=True)
+   emit(saved=part[0]['id'],path=str(out),printable=True,face=receipt_image(out))
   except InterruptedError:break
   except Exception as e:emit(failed=part[0]['id'],reason=log(e))
   finally:temp.unlink(missing_ok=True)
@@ -670,7 +734,7 @@ def run(q):
      if not dest.is_dir():raise ValueError('输出文件夹不可用，请重新选择保存位置')
      out=output(k,item['d'],{**q,'layout':item.get('layout',q.get('layout'))},dest)
      receipts[str(out)]=out
-     emit(saved=k,path=str(out),back=q.get('back',False),printable=q.get('format')=='print')
+     emit(saved=k,path=str(out),back=q.get('back',False),printable=q.get('format')=='print',face=receipt_image(out) if q.get('format')=='print' else None)
     except InterruptedError:break
     except Exception as e:emit(failed=k,reason=log(e))
  except Exception as e:emit(error=log(e))
@@ -778,6 +842,39 @@ def style_palette(k,f,serial,d):
    emit(paletteProof=k,serial=serial,**result)
  except Exception as e:
   log(e);emit(paletteProof=k,serial=serial,failedProof=True)
+# Only geometry-dependent masks and two film transforms cross the IPC boundary.
+# No source pixels and no per-drag network / disk work on a resident preview.
+material_worker=ThreadPoolExecutor(1,thread_name_prefix='material')
+material_current=[None]
+def build_material(q):
+ serial=q['serial']
+ try:
+  k=q['id'];f=paths[k];d=q['d'];w,h=q['w'],q['h']
+  if q is not material_current[0]:return
+  if k not in rawdev.calibration or ident(f)!=k:raise ValueError("Negative unavailable")
+  if min(w,h)<1 or w*h>13500000:raise ValueError("Preview dimensions")
+  params=rawdev.remaining(d)
+  if palette.options(d)[0]:emit(material=serial,failed="palette");return
+  # The first 2*49^3 texels hold two RGBA16F cubes. Two masks share RG16F.
+  n=49**3
+  rows=(n*8+w*h*2+4095)//4096
+  data=np.zeros((rows,4096),np.float16)
+  cubes=data.ravel()[:n*8].reshape(2,n,4)
+  for i in range(2):
+   lut=make({**params,'amount':i*100} if q['mix'] else params,49)
+   cubes[i,:,:3]=lut.reshape(n,3)
+  planes=data.ravel()[n*8:n*8+w*h*2].reshape(h,w,2)
+  aux=hdr.maps(f,k)
+  luma=np.broadcast_to(np.float32(0),(h,w))
+  for i,m in enumerate(q.get('planes',[])):
+   if q is not material_current[0]:return
+   if m:planes[:,:,i]=hdr.mask(m,luma,aux,d,None)
+  if q is not material_current[0]:return
+  out=genid('proof'+str(serial)).with_suffix('.pix')
+  data.tofile(out)
+  emit(material=serial,id=k,file=out.name,rows=rows)
+ except Exception as e:emit(material=serial,failed=log(e))
+
 def handle(q):
  global destination
  op=q['op']
@@ -972,9 +1069,17 @@ def handle(q):
  elif op=='surfaces':demand_proofs(q)
  elif op=='releaseProof':
   for prefix in ('proof','plain'):
-   try:genid(prefix+str(int(q['serial']))).with_suffix('.pix').unlink(missing_ok=True)
+   try:
+    path=genid(prefix+str(int(q['serial']))).with_suffix('.pix')
+    preview_maps.pop(path.name,None);path.unlink(missing_ok=True)
    except OSError:pass
- elif op=='preview':requests.put(q)
+ elif op=='material':material_current[0]=q;material_worker.submit(build_material,q)
+ elif op=='verifyPreview':
+  k=q['id']
+  try:valid=k in paths and ident(paths[k])==k
+  except OSError:valid=False
+  emit(verified=q['ticket'],id=k,valid=valid,budget=min(1280,max(96,(memory_free()-3200)//3)))
+ elif op=='preview':active_preview[0]=q;requests.put(q)
  elif op=='cancel':cancel.set();online.interrupt()
  elif op in ('patch','scene','export','reference','rr'):
   if not busy.acquire(blocking=False):emit(note='上一项任务仍在运行');return

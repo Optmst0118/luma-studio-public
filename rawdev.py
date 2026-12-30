@@ -1,6 +1,7 @@
 """Linear P3 camera negatives. Only the reader sees the sensor mosaic."""
 from functools import lru_cache
-import cv2,ctypes
+import cv2,ctypes,threading
+arrival=threading.local()
 from pathlib import Path
 try:
  _native=ctypes.CDLL(str(Path(__file__).with_suffix('.dll'))).develop
@@ -21,9 +22,19 @@ def read(path,key):
   # highlight modes. Restore the green reference and allow one stop of
   # scene headroom above diffuse white, without an image-dependent stretch.
   scale=2*max(wb[:3])/wb[1] if wb and wb[1]>0 else 2.
-  linear=r.postprocess(output_color=rawpy.ColorSpace.P3D65,output_bps=16,
+  opts=dict(output_color=rawpy.ColorSpace.P3D65,output_bps=16,
    gamma=(1,1),use_camera_wb=True,no_auto_bright=True,adjust_maximum_thr=0.,
    highlight_mode=rawpy.HighlightMode.Blend)
+  # AHD and the export pipeline always see the untouched full sensor data.
+  early=getattr(arrival,'show',None)
+  if early and (not callable(getattr(arrival,'needed',None)) or arrival.needed()) and path.suffix.lower()=='.arw' and r.raw_pattern is not None and r.raw_pattern.shape==(2,2):
+   try:
+    draft=r.postprocess(half_size=True,**opts)
+    calibration[key]=(min(16.,max(2.,float(scale))),int(draft.max())/65535)
+    early(draft)
+    del draft
+   except Exception:pass
+  linear=r.postprocess(half_size=False,**opts)
   calibration[key]=(min(16.,max(2.,float(scale))),int(linear.max())/65535)
   return linear
 

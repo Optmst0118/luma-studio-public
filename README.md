@@ -1,6 +1,6 @@
 # Luma Studio · 摄影工坊
 
-**Windows 1.2** · [更新记录](CHANGELOG.md) · [操作说明](docs/WORKFLOW.md)
+**Windows 1.3** · [更新记录](CHANGELOG.md) · [操作说明](docs/WORKFLOW.md)
 
 面向 Windows 的本地照片工作台。从相机卡或文件夹选片，到非破坏性调色、局部增强、HDR 导出和冲印排版，尽量在同一个界面完成。它不是 Lightroom/RapidRAW 的完整替代，也不是即装即用的安装包。
 
