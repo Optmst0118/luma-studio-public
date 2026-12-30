@@ -33,8 +33,7 @@ function gateJourney(node,from,to,forward,gate){
  if(!forward){frames.reverse();frames[1].offset=.35;frames[2].offset=.64}
  node.getAnimations().forEach(a=>a.cancel())
  Object.assign(node.style,{left:'0',top:'0',width:node.width+'px',height:node.height+'px',transformOrigin:'0 0',zIndex:25})
- for(const f of frames)f.easing='cubic-bezier(.31,.1,.23,1)'
- return node.animate(frames,{duration:782*motionFactor(),fill:'both'})
+ return node.animate(frames,{duration:782*motionFactor(),easing:routeCurve,fill:'both'})
 }
 function verticalSource(f,dest){
  const entering=f.next===mateById.get(f.next.id)?.jpg?1:-1
@@ -88,7 +87,7 @@ function shuffleCard(s,from,to,side,front,duration){
  })
  const anim=s.animate(frames,{duration,easing:'cubic-bezier(.32,.055,.23,1)',fill:'both'})
  s._leg={start:from,end:to,anim,points}
- s.animate([{zIndex:front?25:26},{zIndex:front?27:24}],{duration:duration*.34,easing:'steps(1,end)',fill:'forwards'})
+ s.animate([{zIndex:front?25:26},{zIndex:front?27:24}],{duration:duration*.34,easing:'cubic-bezier(.96,0,1,.04)',fill:'forwards'})
  return anim
 }
 
@@ -208,8 +207,8 @@ function windFilmRoute(next){
    const width=mix(a.width,b.width)*(1+.18*sw),height=mix(a.height,b.height)*(1+.18*sw)
    drum.style.transform='translate3d('+x+'px,'+y+'px,0) perspective(570px) rotateY('+((forward?-1:1)*27*sw)+'deg) rotateZ('+(-6*sw)+'deg) scale('+width/50+','+height/100+') translate(-50%,-50%)'
    const capEnd=drum.querySelector('.capEnd'),wrapper=drum.querySelector('.wrapper')
-   if(capEnd)capEnd.style.backgroundPositionX=p*800+'%'
-   if(wrapper)wrapper.style.backgroundPositionX=100*(1-Math.cos(p*4*Math.PI))+'%'
+   if(capEnd)capEnd.style.backgroundPositionX=ribbonEase(p)*800+'%'
+   if(wrapper)wrapper.style.backgroundPositionX=100*(1-Math.cos(ribbonEase(p)*4*Math.PI))+'%'
    g.start(innerWidth,innerHeight)
    const phase=contact?.347:.507
    if(p<=phase)feedStage(g,w.from,ribbonEase(p/phase),x+width*.37,y,height,false)

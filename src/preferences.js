@@ -11,7 +11,7 @@ function storeLocal(key,value){
 }
 const prefs=stored('desk.v2',{}),paperState=prefs.paper||[{},{}]
 const paperFields=['edge','resolution','direction','coverageMode','perPage','printAdvanced']
-const proFields=['fmt','limit','quality'],deskFields=['keepExif','keepGPS','startupView','density','advanceRating','wrapFrames','gpuPreview','motionSpeed','provider','cloudLimit','hdrDisplay','order','pairRaw','fanCount','tileSize','naming','capture','stampDate','hand','inkTone','language','previewQuality','showSides','reduceMotion']
+const proFields=['fmt','limit','quality'],deskFields=['mountPaper','keepExif','keepGPS','startupView','density','advanceRating','wrapFrames','gpuPreview','motionSpeed','provider','cloudLimit','hdrDisplay','order','pairRaw','fanCount','tileSize','naming','capture','stampDate','hand','inkTone','language','previewQuality','showSides','reduceMotion']
 const captionFields=['inscription','place']
 let prefTimer,resizeTimer,deskReady=false
 function readControls(ids){

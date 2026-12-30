@@ -18,7 +18,7 @@ function openPreferences(page=settingsPage){
  txt('prefDestination',dest)
  preferencesPage(page)
  if(!$('preferencesDialog').open){
-  $('preferencesDialog').showModal()
+  showAction($('preferencesDialog'),false)
   $('preferencesDialog').querySelector('.prefNav .on').focus({preventScroll:true})
  }
 }

@@ -4,6 +4,74 @@ let proofSerialNo=0,proofPlan=0,proofPlanKey='',cropAsset=null,cropRAF=0,cropInt
 const surfaceJobs=new Map(),developedFrames=new Map(),surfaceErrors=new Map()
 const fullGeometry=opts=>({...opts,crop:0,cx:0,cy:0,ratio:0})
 const signatureFor=(f,params=f.d)=>f.id+'|'+JSON.stringify(params)
+let hoverFrame='',hoverTimer=0
+function anticipateFrame(button,c=null){
+ const key=button?.dataset.key||button?.dataset.id||''
+ if(hoverFrame===key)return
+ clearTimeout(hoverTimer);hoverFrame=key
+ if(!key||key===id||busy)return
+ hoverTimer=setTimeout(()=>{
+  if(!button.isConnected||busy||key!==(button.dataset.key||button.dataset.id)||c&&coil!==c)return
+  const path=c?.r.path||button.closest('.albumUnit')?.dataset.path
+  send({op:'anticipate',id:key,path,frame:Number(button.dataset.n??button.dataset.frame),generation:albumGeneration})
+ },145)
+}
+let arrivalLayer=null,arrivalRead=null
+function clearArrival(){
+ arrivalRead?.abort();arrivalRead=null
+ for(const layer of document.querySelectorAll('.arrivalLayer'))layer.remove()
+ arrivalLayer=null
+}
+function finishArrival(){
+ if(!arrivalLayer)return
+ const layer=arrivalLayer;arrivalLayer=null
+ for(const a of layer.getAnimations())a.cancel()
+ if(reduced()||room!=='edit'){layer.remove();return}
+ const a=layer.animate([{opacity:1},{opacity:0}],{duration:210*motionFactor(),easing:travelEase})
+ a.onfinish=a.oncancel=()=>layer.remove()
+}
+function updateArrival(f,source=null){
+ if(!f||room!=='edit'||f.id!==id||!resetView||!img.hidden)return
+ const src=source||developedPhoto(f)
+ if(!usable(src)||arrivalLayer?._source===src)return
+ const box=fitRect(editBounds(),aspect(src))
+ if(!box)return
+ const layer=captureSurface(src,box)
+ if(!layer)return
+ layer.className='arrivalLayer';layer._source=src
+ const old=arrivalLayer;arrivalLayer=layer
+ if(old){
+  if(reduced()||flight)old.remove()
+  else{
+   const dissolve=old.animate([{opacity:1},{opacity:0}],{duration:195*motionFactor(),easing:travelEase})
+   dissolve.onfinish=dissolve.oncancel=()=>old.remove()
+   old.style.zIndex=17
+  }
+ }
+ if(!old&&!reduced()&&!flight)layer.animate([{opacity:0},{opacity:1}],{duration:165*motionFactor(),easing:travelEase})
+ resumeTravel()
+}
+async function receiveArrival(v){
+ const f=active()
+ if(!f||styleDraft||v.id!==id||v.arrival!==ticket||seq>=v.arrival||!resetView)return
+ const key=signatureFor(f)
+ arrivalRead?.abort();arrivalRead=new AbortController()
+ try{
+  const bytes=await readFrame(v.file+'?arrival='+v.arrival,v.w,v.h,arrivalRead.signal)
+  if(v.id!==id||v.arrival!==ticket||seq>=v.arrival||!resetView||signatureFor(f)!==key)return
+  if(v.camera){
+   if(!developedPhoto(f)){
+    const layer=p3Surface({bytes,W:v.w,H:v.h})
+    if(sheetVisible()&&refreshProof&&!contactMode)previewOnPaper(f,layer)
+    else updateArrival(f,layer)
+   }
+   return
+  }
+  rememberProof(f,p3Surface({bytes,W:v.w,H:v.h}),Math.max(v.w,v.h),key)
+  if(sheetVisible()&&refreshProof)previewOnPaper(f)
+  else updateArrival(f)
+ }catch{}
+}
 function warmSurfaces(){
  if(proofPlan)return
  proofPlan=requestAnimationFrame(()=>{
@@ -29,14 +97,14 @@ function warmSurfaces(){
    }else if($('showSides').checked||editing){
     const i=sequence.indexOf(center)
     for(const dir of [1,-1])add(adjacent(sequence,i,dir),size)
-    if(paper)for(const key of deckKeys)if(key!==id)add(recordsById.get(key),1280)
+    if(paper)for(const key of deckKeys)if(key!==id){const extra=recordsById.get(key);if(extra&&!isNegative(extra))add(extra,1280)}
    }
   }
   const fresh=[],keep=[]
   for(const [serial,job] of surfaceJobs){
    const demand=requested.get(job.key)
    // A selected neighbour may still be decoding. Reuse its in-flight proof.
-   if((demand&&demand.limit<=job.limit)||(!job.fullFrame&&paper&&center?.id===job.id&&refreshProof&&signatureFor(center)===job.key)){
+   if((demand&&demand.limit<=job.limit)||(!job.fullFrame&&(paper&&refreshProof||editing&&resetView)&&center?.id===job.id&&signatureFor(center)===job.key)){
     keep.push(serial);requested.delete(job.key)
    }else{surfaceJobs.delete(serial);job.abort?.abort()}
   }
@@ -85,6 +153,7 @@ async function receiveSurface(v){
   if(id===v.id&&refreshProof&&sheetVisible())previewOnPaper(f)
   if(sheetVisible()&&contactMode)contactPaint.get(v.id)?.(developedPhoto(f))
   else if(deckKeys.has(v.id))queueWings()
+  if(id===v.id&&room==='edit'&&resetView)updateArrival(f)
  }catch(err){
   if(job&&err?.name!=='AbortError'){
    if(surfaceErrors.size>20)surfaceErrors.clear()

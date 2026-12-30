@@ -255,11 +255,13 @@ function bindLane(lane){
  },{passive:false})
  let start,inertia
  function settle(v,at){
+  const from=lane.scrollLeft,duration=480*motionFactor(),distance=v*duration/3
   const tick=now=>{
    if(!lane._visible||shelfMode!=='lanes'||reduced()||Math.abs(v)<.015)return
-   const dt=Math.max(1,Math.min(32,now-at)),before=lane.scrollLeft
-   at=now;lane.scrollLeft+=v*dt;v*=Math.exp(-dt/155)
-   if(lane.scrollLeft!==before)inertia=requestAnimationFrame(tick)
+   const t=cap((now-at)/duration)
+   // Cubic Bezier (1/3,1,2/3,1), matching the release velocity.
+   lane.scrollLeft=from+distance*(1-(1-t)**3)
+   if(t<1)inertia=requestAnimationFrame(tick)
   }
   inertia=requestAnimationFrame(tick)
  }
@@ -333,7 +335,7 @@ function drawLaneImage(v){
    b.classList.remove('unavailable')
    im.onload=()=>{
     im.hidden=false
-    if(!reduced())im.animate([{opacity:0},{opacity:1}],{duration:142*motionFactor(),easing:'ease-out'})
+    if(!reduced())im.animate([{opacity:0},{opacity:1}],{duration:142*motionFactor(),easing:travelEase})
    }
    im.src=url
   }else if(data.failed)b.classList.add('unavailable')

@@ -85,7 +85,7 @@ function setupLabTools(){
  restoreButton($('export').querySelector('.row'),'导出参数',()=>{
   if(isBack)return
   prefs.pro={fmt:'jpg',limit:'0',quality:'95'};gradeIndex=0
-  $('naming').value='smart';$('customTitle').value='';$('capture').checked=true;$('keepExif').checked=$('keepGPS').checked=true;$('range').value='one';setGrade(0)
+  $('naming').value='smart';$('customTitle').value='';$('capture').checked=true;$('keepExif').checked=$('keepGPS').checked=true;$('range').value='one';$('mountPaper').checked=false;setGrade(0)
  })
 }
 const catalog=PAPER_CATALOG,papers=catalog.map(p=>p.size)
@@ -105,7 +105,7 @@ function openLab(contact=false){
  if(isBack)return toast('请在主工作区冲印')
  const special=aiMode||overlay!==-1||inspectExposure!==0
  const pending=special||!active()?.w||seq!==ticket||lastFast||!sampleBuffer
- const surface=pending?developedPhoto(active()):proofSource()
+ const surface=pending?developedPhoto(active())||preparedPhoto(active()):proofSource()
  if(pending){
   aiMode=false;overlay=-1;inspectExposure=0
   if(special||seq===ticket||lastFast||room==='roll'&&resetView){clearTimeout(rollRenderTimer);render()}
@@ -118,11 +118,41 @@ function openLab(contact=false){
  if(switching)revealPhoto($('pageCanvas'))
  if(wantSheet){wantSheet=false;setSheet(true)}else if(startBatch){startBatch=false;if(contactMode)setSheet(false);layoutPage()}else layoutPage()
 }
-function previewOnPaper(f){
+let paperVeil=null
+function fadePaper(){
+ const page=$('pageCanvas')
+ paperVeil?.remove();paperVeil=null
+ if(reduced()||contactMode||page.dataset.frame!==id||flight&&!flight.handing||!page.width)return
+ const old=captureSurface(page,getBox(page))
+ if(!old)return
+ paperVeil=old;old.style.zIndex=12
+ const fade=old.animate([{opacity:1},{opacity:0}],{duration:245*motionFactor(),easing:travelEase,fill:'both'})
+ fade.onfinish=fade.oncancel=()=>{old.remove();if(paperVeil===old)paperVeil=null}
+}
+function previewOnPaper(f,arrival=null){
  if(!sheetVisible()||id!==f.id||!refreshProof)return
- const picture=developedPhoto(f)
- if(!picture)return
- loadNote(id);printSource=id;pageSource=picture
+ const picture=developedPhoto(f)||arrival||preparedPhoto(f)
+ if(arrival)arrival._arrival=true
+ if(printSource===id&&pageSource?._arrival&&!arrival&&!developedPhoto(f))return
+ if(printSource===id&&picture===pageSource)return
+ if(printSource===id&&pageSource&&!picture)return
+ if(printSource!==id){
+  paperVeil?.remove();paperVeil=null
+  loadNote(id);reelSource=null;printSource=id
+  $('customTitle').value=''
+ }else if(picture&&pageSource)fadePaper()
+ pageSource=picture||null
+ if(!picture){
+  updateProofArrows()
+  const c=$('pageCanvas')
+  c.dataset.frame='';c.getContext('2d').clearRect(0,0,c.width,c.height)
+  prepareFrame(f)
+  if(flight?.out&&flight.key===id&&!flight.departing){
+   const old=flight.out;flight.departing=true
+   old.animate([{opacity:1},{opacity:0}],{duration:215*motionFactor(),easing:routeCurve,fill:'forwards'})
+  }
+  return
+ }
  layoutPage()
 }
 let paperInputFrame=0,paperMoving=false,paperRest=0
@@ -156,7 +186,8 @@ function layoutPage(interactive=false){
  const {W,H,iw,ih,left,top,cw,ch,x,y}=sheet,{zoom}=positionFor(),m=win?0:+$('edge').value
  const ppi=Math.round(25.4*Math.min(w/cw,h/ch))
  viewport={iw,ih,cw,ch,left,top,W,H,zoom};if(!interactive)placePaper();frameControls(win)
- let c=$('pageCanvas'),s=pageLimit()/Math.max(W,H)
+ let c=$('pageCanvas'),s=(refreshProof?Math.min(pageLimit(),1600):pageLimit())/Math.max(W,H)
+ c.dataset.frame=id
  if(c.width!==Math.round(W*s))c.width=Math.round(W*s)
  if(c.height!==Math.round(H*s))c.height=Math.round(H*s)
  let ctx=c.getContext('2d',{colorSpace:'srgb'});ctx.resetTransform();ctx.imageSmoothingQuality=interactive||paperMoving?'medium':'high';ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height)
@@ -169,8 +200,8 @@ function layoutPage(interactive=false){
  $('ppi').classList.toggle('gold',ppi<dpi)
  txt('pagePath',dest);txt('labFilm',currentFilmName().join('  /  ')+(d.model>=0&&!whole?' · 未缓存 AI 将在输出时运行':''))
  layoutKey={paper,dpi,margin:m,landscape,cover,x,y,zoom}
- if(contactMode)drawContact(c,ctx,W,H,m)
- if(!interactive){syncWings();resumeTravel()}
+ if(contactMode){drawContact(c,ctx,W,H,m);updateProofArrows()}
+ if(!interactive){syncWings();resumeTravel();positionDelivery();if(room==='output')syncOutputThumb()}
 }
 function makePage(confirmed=false){
  if(busy)return

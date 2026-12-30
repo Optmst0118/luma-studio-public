@@ -6,7 +6,7 @@ const changed=f=>!!f&&JSON.stringify(f.d)!==JSON.stringify(f.applied)
 function confirmEdit(label,body,ok,fn,alternative,altFn){
  question=fn;txt('qTitle',label);txt('qBody',body||'');$('qBody').hidden=!body;txt('qOK',ok);$('qAlt').hidden=!alternative
  $('qAlt').onclick=()=>{$('confirm').close();altFn?.()};txt('qAlt',alternative||'')
- $('confirm').showModal()
+ showAction($('confirm'))
 }
 let stageFrame=0
 function stageThrottled(){
@@ -58,13 +58,13 @@ function requestExit(){
  savePreferences()
  if(importState?.running){
   if(importState.splice){$('cutStatus').hidden=false;return toast('导入进行中，可取消后退出')}
-  if(!$('loadRoll').open)$('loadRoll').showModal()
+  if(!$('loadRoll').open)showAction($('loadRoll'))
   txt('transferStatus','导入进行中，可取消后退出')
   return
  }
  if(pendingSave)return toast("正在保存，请稍后关闭")
  if($('confirm').open)return
- document.querySelectorAll('dialog[open]').forEach(x=>x.close())
+ document.querySelectorAll('dialog.actionSheet[open]:not(#cloudReview)').forEach(x=>x.close())
  const go=()=>resolveChanges(()=>send({op:'quit'}))
  if(busy)confirmEdit('任务仍在运行','退出会中止本次任务。','停止并退出',()=>{send({op:'cancel'});go()})
  else go()

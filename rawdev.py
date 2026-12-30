@@ -71,11 +71,14 @@ def develop(a,key,d,want_gain=True):
 def preview(a,key):
  return develop(a,key,{},False)[0] if key in calibration else a
 
+def remaining(d):
+ return {k:v for k,v in d.items() if k not in ('ev','warm','tint','high','synthetic')}
+
 def prepare(a,key,d,aux):
  if key not in calibration:return a,d,aux
  need=bool(d.get('hdr') or any(m.get('type')=='gain' for m in d.get('masks',[])))
  rgb,gain=develop(a,key,d,need)
- tuned={k:v for k,v in d.items() if k not in ('ev','warm','tint','high','synthetic')}
+ tuned=remaining(d)
  return rgb,tuned,{**aux,'rawGain':gain}
 
 def info(key):

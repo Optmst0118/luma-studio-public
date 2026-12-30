@@ -30,7 +30,7 @@ function chooseAlbumSource(create=false,chosen=''){
  txt('albumSourceTitle',sourceAlbum?'添加到本卷':'新建胶卷')
  $('intoAlbum').hidden=!sourceAlbum;txt('intoAlbum',sourceAlbum)
  $('newTextImage').hidden=$('emptyAlbum').hidden=!!sourceAlbum
- $('albumSources').showModal()
+ showAction($('albumSources'))
 }
 function pickAlbumSource(op){
  $('albumSources').close()

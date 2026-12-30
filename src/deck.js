@@ -82,16 +82,20 @@ function retireCard(n){
 }
 function syncWings(){
  const host=$('wingStage'),local=room==='roll',paper=sheetVisible(),fan=room==='output'||room==='print'
- if(!host)return
+ if(!host||document.body.classList.contains('delivering'))return
  const none=!$('showSides').checked||!id||overview||sequence.length<2||paper&&contactMode||(!local&&!paper&&!resetView&&!atRest())
- const bounds=!none&&getBox(viewHost())
- let main=!none&&focusBox(false,paper)?.box
+ const raised=room==='output'&&id&&!overview&&!(paper&&contactMode)
+ const bounds=(!none||raised)&&getBox(viewHost())
+ let main=(!none||raised)&&focusBox(false,paper)?.box
  if(paper&&main&&$('pageCanvas')._spread?.playState==='running'){
   const page=$('pageCanvas')
   main={x:bounds.x+page.offsetLeft,y:bounds.y+page.offsetTop,width:page.offsetWidth,height:page.offsetHeight}
  }
  deckKeys.clear();warmSurfaces()
- if(!bounds?.width||!main?.width){host.hidden=true;return}
+ const lift=$('printLift')
+ lift.hidden=!main?.width||room!=='output'||!!contactMode&&paper
+ if(!lift.hidden)sizeLayer(lift,main)
+ if(none||!bounds?.width||!main?.width){host.hidden=true;return}
  const rows=local?gridRows:sequence,sides=fanRows(rows,rows.indexOf(active()),fan)
  const mode=room+(paper?'Sheet':''),changing=host.dataset.mode!==mode&&!host.hidden
  host.hidden=false;host.dataset.mode=mode
@@ -99,7 +103,8 @@ function syncWings(){
   const rail=getBox($('contactInfo'))
   host.style.clipPath='inset('+Math.max(0,rail.top-bounds.top)+'px 0 '+Math.max(0,bounds.bottom-rail.bottom)+'px 0)'
  }else if(room==='output'){
-  const l=main.x-bounds.left,t=main.y-bounds.top,r=l+main.width,b=t+main.height
+  const pad=document.body.classList.contains('mountedPrint')?Math.min(main.width,main.height)*.085:0
+  const l=main.x-bounds.left-pad,t=main.y-bounds.top-pad,r=l+main.width+pad*2,b=t+main.height+pad*2
   const gap=[[l,t],[l,b],[r,b],[r,t],[l,t]].map(([x,y])=>x+'px '+y+'px').join(',')
   host.style.clipPath='polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,'+gap+')'
  }else host.style.clipPath=''
@@ -142,7 +147,7 @@ function syncWings(){
    // the exposed width, so the travelling picture and the parked one coincide.
    const radius=Math.max(main.width*.38,(bounds.width*.54-w*.5*Math.cos(59*rad))/Math.sin(59*rad)-h*.5)
    const x=spread?centerX(main)-bounds.left-base+radius*Math.sin(turn*rad):room==='edit'?(hand?free:0)+side*(edge-expose):(hand?0:free)+side*(expose-edge)
-   const y=centerY(main)-bounds.top+(spread?radius*(1-Math.cos(turn*rad))*.54:fan?(t-.25)*Math.min(28,h*.055):4)
+   const y=centerY(main)-bounds.top+(spread?radius*(1-Math.cos(turn*rad))*.46+Math.min(bounds.height*.19,h*.34)*arc:fan?(t-.25)*Math.min(28,h*.055):4)
    const tilt='perspective('+lens+'px) rotateZ('+turn+'deg) rotateY('+yaw+'deg) rotateX('+pitch+'deg)'
    n._side=side;n._exposure=expose
    const previous=n._deck
@@ -162,7 +167,7 @@ function syncWings(){
    }
    n._local=local
    n.style.width=w+'px';n.style.height=h+'px';n.style.zIndex=20-j
-   n.style.setProperty('--light',String((fan?.87:.78)-t*.18))
+   n.style.setProperty('--light',String(spread?(count===1?.7:.06+.82*Math.pow(1-t,1.48)):(fan?.87:.78)-t*.18))
   }
  }
  if(need&&files.length>144)requestFilmThumbs()

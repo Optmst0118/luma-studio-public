@@ -1,17 +1,18 @@
 let room='edit',rollRenderTimer,printMode=false,printSource='',lastGrade=0
 function goRoom(next){
- if(next!==room){if(room==='edit')freeCrop();if(padGesture)endPad();finishProbe();clearProbe();matteRequest=null}
+ if(next!==room){clearArrival();paperVeil?.remove();paperVeil=null;resetDelivery();if(room==='edit')freeCrop();if(padGesture)endPad();finishProbe();clearProbe();matteRequest=null}
  if(cutGesture)endCut({},true)
  closePhotoMenu()
  if(id){moveStrip(next);startRoom(next)}
  if(next!=='output'){
-  $('export').close();printMode=false;document.body.classList.remove('printing')
+  $('export').close();printMode=false;document.body.classList.remove('printing','mountedPrint')
  }
  if(next!=='print'&&!(next==='output'&&printMode)){
   $('labButton').classList.remove('waiting');labPhoto=null;refreshProof=false;pageSource=reelSource=null;$('paperDialog').close()
  }
  if(next==='output'&&room!=='output')outputOrigin=room
  room=next;queueMasks()
+ if(room==='edit')updateArrival(active())
  if(room==='edit'&&panel===3)prepareCrop()
  warmSurfaces()
  if(next==='edit'&&panelStale)showPanel()
@@ -89,7 +90,7 @@ function togglePaperExport(){
  const contact=contactMode&&printMode
  txt('printLabel',contact?'使用接触印样 · '+sheetRows().length+' 帧':'使用冲印排版 · 当前照片')
  $('names').hidden=isBack||contact
- $('range').parentNode.hidden=false
+ $('range').parentNode.hidden=true
  if(contact){sheetIndex=0;layoutPage()}
  $('grades').hidden=printMode||isBack
  $('customExport').hidden=printMode||gradeIndex!==3||isBack
@@ -97,13 +98,14 @@ function togglePaperExport(){
 }
 function pageSelect(f){
  if(room==='output'&&printMode&&contactMode)return
- if(f.id===id||styleSaving)return
+ if(f.id===id||styleSaving||room==='output'&&busy)return
+ resetDelivery()
  if(styleDraft&&(f.locked||frameFolder(f)!==styleDraft.folder))return leaveStyle(()=>pageSelect(f))
  if(sheetVisible()){flushPosition();flushNote()}
  openFile(f)
  if(id!==f.id)return
  if(sheetVisible()){
-  refreshProof=true;loadNote(id);frameControls(catalog[+$("paper").value].window)
+  refreshProof=true;prepareFrame(f);loadNote(id);frameControls(catalog[+$("paper").value].window)
   if(printMode){$('submit').disabled=true;txt('submit','正在读取照片…');$('customTitle').value=''}
   previewOnPaper(f)
   return
@@ -118,7 +120,7 @@ function stepInOrder(n){
  if(f){stepDirection=n;try{pageSelect(f)}finally{stepDirection=0}if(room==='roll')showFilmFrame('grid')}
 }
 function workflowReady(){
- initPhotoMenu();initCuts();setupPaperSwipe();bindFrame();initFolders();initRolls();initAlbums();initMotion()
+ outputReady();initActions();initPhotoMenu();initCuts();setupPaperSwipe();bindFrame();initFolders();initRolls();initAlbums();initMotion()
  $('grid').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();library(false)}})
  $('workflow').addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter')e.stopPropagation()})
  goRoom('roll')

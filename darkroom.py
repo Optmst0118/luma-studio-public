@@ -137,7 +137,7 @@ def retouch(a,z,m,patch):
   hi=(p[sl]-base[sl])*alpha
   dst=np.ascontiguousarray(p[sl])
   target=np.s_[j:end,x:x+bw]
-  if j==y and end==y+bh and p.size<=3600000 and w*h<=5000000:
+  if j==y and end==y+bh and p.size<=3600000 and w*h<=7000000:
    _retouch.last=z,sigma,target,a[region].copy(),dst,lo,hi,region
   a[target]=cv2.addWeighted(cv2.scaleAdd(lo,low,dst),1,hi,high,0,dtype=cv2.CV_16U)
 

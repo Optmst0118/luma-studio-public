@@ -40,23 +40,26 @@ void main(){
  float pitch=marks.x;
  vec2 hole=abs(vec2(fract(pitch)-.5,(edge-.058)*10.));
  float cut=length(max(hole-vec2(.165,.172),0.))-.081;
- if(cut<0.)discard;
+ float foot=max(.002,fwidth(cut)*.62);
+ float coverage=smoothstep(-foot,foot,cut);
+ if(coverage<.01)discard;
  if(pass==1){color=vec4(0.);return;}
  float rim=1.-smoothstep(.0,.051,cut);
- float rim2=1.-smoothstep(.0,.016,edge);
+ float rim2=.72*(1.-smoothstep(.0,.021,edge));
  float key=max(0.,dot(n,normalize(vec3(-.41,-.66,.86))));
  float gleam=pow(max(0.,dot(n,normalize(vec3(.48,-.23,.84)))),26.);
  float sheen=pow(max(0.,dot(n,normalize(vec3(-.34,.27,.87)))),18.);
  float fresnel=pow(1.-abs(n.z),2.);
- float tooth=step(.79,fract(pitch*.25))*step(edge,.113)*step(.098,edge);
+ float tooth=smoothstep(.78,.81,fract(pitch*.25))*(1.-smoothstep(.107,.12,edge))*smoothstep(.092,.104,edge);
  float noise=fract(sin(dot(floor(gl_FragCoord.xy),vec2(12.9898,78.233)))*43758.5453);
  vec3 base=mix(vec3(.054,.048,.046),vec3(.195,.161,.124),.48+v*.23);
  base+=vec3(.25,.189,.11)*(tooth+rim*.40+rim2*.85)+.017*noise;
  float wet=0.;
  if(coord.z>-.5&&edge>.133&&u>.022&&u<.978){
   vec2 uv=vec2((u-.022)/.956,(v-.133)/.734);
-  base=texture(prints,vec3(clamp(uv,.002,.998),floor(coord.z+.5))).rgb;
-  wet=1.;
+  vec2 aa=max(fwidth(uv)*1.12,vec2(.002));
+  wet=smoothstep(0.,aa.x,min(uv.x,1.-uv.x))*smoothstep(0.,aa.y,min(uv.y,1.-uv.y));
+  base=mix(base,texture(prints,vec3(clamp(uv,.002,.998),floor(coord.z+.5))).rgb,wet);
  }else if(coord.z< -1.5&&edge>.133&&u>.022&&u<.978){
   base=vec3(.114,.103,.096)+.065*vec3(1.,.84,.7)*smoothstep(0.,1.,v);
  }
@@ -90,7 +93,7 @@ void main(){
   float tape=abs(coord.w-seam+(v-.5)*.064);
   ink=mix(ink,vec3(.96,.81,.56),.48*(1.-smoothstep(.048,.064,tape)));
  }
- color=vec4(ink,1.);
+ color=vec4(ink*coverage,coverage);
 }`
 const ribbonPools=new Map()
 function ribbonSurface(name){
@@ -116,6 +119,7 @@ class RibbonSurface{
   g.linkProgram(p)
   if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p))
   g.useProgram(p);g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL)
+  g.enable(g.BLEND);g.blendFunc(g.ONE,g.ONE_MINUS_SRC_ALPHA)
   this.camera=g.getUniformLocation(p,'camera');this.seam=g.getUniformLocation(p,'seam')
   this.pass=g.getUniformLocation(p,'pass')
   g.uniform1i(g.getUniformLocation(p,'lightMap'),1)
@@ -138,7 +142,7 @@ class RibbonSurface{
   this.data=new Float32Array(12*16384);this.idx=new Uint32Array(98304)
   this.cache=new Map();this.clock=0
   this.stage=document.createElement('canvas');this.stage.width=300;this.stage.height=200
-  this.ctx=this.stage.getContext('2d',{alpha:false})
+  this.ctx=this.stage.getContext('2d',{alpha:false});this.ctx.imageSmoothingQuality='high'
   g.bindTexture(g.TEXTURE_2D_ARRAY,g.createTexture())
   g.texStorage3D(g.TEXTURE_2D_ARRAY,1,g.RGBA8,300,200,144)
   for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D_ARRAY,k,v)
@@ -171,7 +175,7 @@ class RibbonSurface{
   this.cache.set(key,{slot,used:this.clock});return slot
  }
  start(w,h,seam=-1){
-  const c=this.canvas,g=this.gl,k=Math.min(2,devicePixelRatio,4096/Math.max(w,h))
+  const c=this.canvas,g=this.gl,k=Math.min(2.4,Math.max(1.5,devicePixelRatio*1.22),4608/Math.max(w,h),Math.sqrt(8500000/(w*h)))
   this.W=w;this.H=h;this.lens=Math.max(840,w*1.25,h*1.25)
   const W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k))
   if(c.width!==W||c.height!==H){
@@ -258,7 +262,21 @@ class RibbonSurface{
   return hit
  }
 }
-function ribbonEase(t){t=cap(t);return t*t*(3-2*t)}
+// Match the room curve in real time. Solve x(u) before reading y(u).
+function timingCurve(x1,y1,x2,y2){
+ const table=new Float32Array(513)
+ const cubic=(t,b,c)=>3*t*(1-t)*((1-t)*b+t*c)+t*t*t
+ for(let i=1;i<512;i++){
+  let a=0,b=1
+  for(let n=0;n<16;n++){const m=(a+b)/2;if(cubic(m,x1,x2)<i/512)a=m;else b=m}
+  table[i]=cubic((a+b)/2,y1,y2)
+ }
+ table[512]=1
+ return t=>{const x=cap(t)*512,i=Math.min(511,Math.floor(x));return table[i]+(table[i+1]-table[i])*(x-i)}
+} 
+const rollBezier=timingCurve(.32,.055,.18,1),followBezier=timingCurve(.2,.76,.22,1)
+function ribbonEase(t){return rollBezier(t)}
+function spatialRamp(t){t=cap(t);return t*t*(3-2*t)}
 
 function attachRibbon(c){
  const surface=ribbonSurface('focus')
@@ -278,12 +296,13 @@ function attachRibbon(c){
   const [x,y]=pointer(e),p=c.pointer
   p.px=x;p.py=y;p.target=reduced()?0:1
   const b=surface.hit(x,y)
+  anticipateFrame(b,c)
   if(c.wheel&&Math.hypot(x-c.wheel.x,y-c.wheel.y)>12)c.wheel=null
   c.hot=b?.dataset.n;well.style.cursor=b?'pointer':''
   well.title=b?.title||''
   drawRibbon(c)
  }
- well.onpointerleave=()=>{c.pointer.target=0;c.hot=null;drawRibbon(c)}
+ well.onpointerleave=()=>{anticipateFrame(null);c.pointer.target=0;c.hot=null;drawRibbon(c)}
  well.addEventListener('click',e=>{
   if(!c.mesh||c.closing||!e.detail||e.target.closest('.coilReel'))return
   const b=surface.hit(...pointer(e))
@@ -309,11 +328,13 @@ function paintRibbon(c,t){
  const low=first*L,high=Math.min(last*L,c.r.count||1)
  const dt=Math.min(64,t-(c.lastTime||t-17));c.lastTime=t
  if(c.goal!==c.shift&&!c.closing){
-  const delta=c.goal-c.shift
-  c.shift+=reduced()||Math.abs(delta)<.002?delta:delta*(1-Math.exp(-dt/71))
+  if(!c.reelTween||c.reelTween.end!==c.goal)c.reelTween={from:c.shift,end:c.goal,start:t-Math.min(dt,12)}
+  const m=c.reelTween,u=reduced()?1:cap((t-m.start)/(265*motionFactor()))
+  c.shift=u===1?m.end:m.from+(m.end-m.from)*rollBezier(u)
+  if(u===1)c.reelTween=null
   fillCoil(c)
  }
- const lerp=1-Math.exp(-dt/79)
+ const lerp=followBezier(dt/(286*motionFactor()))
  if(!p.depth){p.x=p.px;p.y=p.py}
  p.x+=(p.px-p.x)*lerp;p.y+=(p.py-p.y)*lerp;p.depth+=(p.target-p.depth)*lerp
  if(c.opening){
@@ -376,7 +397,7 @@ function paintRibbon(c,t){
    x=left+(row%2?cols-s:s)*step
    y=topInset+pitch*row+h/2-scroll
    // The leader stays flat for inspection until the last frame begins to curl.
-   const leader=row===0?ribbonEase((f-.72)/.28):k
+   const leader=row===0?spatialRamp((f-.72)/.28):k
    z=endA+(endB-endA)*leader+h*(row===0?.016:.68)*fall
    const lean=alpha*((row===0?0:1)*(1-k)+(row===lines-1?0:1)*k)
    const twist=row===0?(lines>1?alpha*leader:0):lean*(1-fall)-.21*fall*Math.sin(theta*2+.6)
@@ -388,8 +409,8 @@ function paintRibbon(c,t){
   // each frame. Perspective compresses each new fold towards the back.
   const X=(x-left)/(cols*step)
   const wave=Math.sin((X-.17)*Math.PI*1.72-.88)
-  const start=ribbonEase(u/Math.min(2.6,cols))
-  const waveSize=.021+.53*ribbonEase((u/cols-.8)/.44)
+  const start=spatialRamp(u/Math.min(2.6,cols))
+  const waveSize=.021+.53*spatialRamp((u/cols-.8)/.44)
   y+=h*waveSize*wave*start
   const distance=depth-scroll/pitch
   const far=lines>1?Math.max(0,distance):0
@@ -408,7 +429,7 @@ function paintRibbon(c,t){
   if(cursor>.001){
    const X=(x-W/2-(p.x-W/2)*(1-z/lens))/step
    const Y=(y-H/2-(p.y-H/2)*(1-z/lens))/h
-   const fall=Math.exp(-.34*X*X-.56*Y*Y)*cursor*(.17+.83*ribbonEase((u/cols-.72)/.5))
+   const fall=Math.exp(-.34*X*X-.56*Y*Y)*cursor*(.17+.83*spatialRamp((u/cols-.72)/.5))
    const ax=(p.x/W-.5)*.8,ay=(p.y/H-.5)*.65
    z+=fall*h*(.53+ax*X+ay*Y)
    dz-=fall*dy*(.44*Y+ay)
@@ -482,7 +503,10 @@ function paintLanes(t){
    function yLane(){
     const y=box.y-b.y+box.height*.5,H=box.height*.88,over=lanesMouse?.lane===lane
     const px=over?lanesMouse.x-box.left:lane._px||0
-    lane._lift=(lane._lift||0)*.79+(over?.21:0)
+    const previous=lane._lift||0
+    if(lane._over!==over){lane._over=over;lane._liftAt=t;lane._liftFrom=previous}
+    const u=reduced()?1:followBezier((t-lane._liftAt)/(235*motionFactor()))
+    lane._lift=lane._liftFrom+(Number(over)-lane._liftFrom)*u
     lane._px=px
     const run=laneStep,mid=x0+box.width*.5
     for(const n of lane.firstElementChild.children){
@@ -560,7 +584,7 @@ function paintSplice(g,t){
  const pull=g.drawIn?ribbonEase((t-g.drawIn)/(545*factor)):0
  const reach=near?g.joinWidth:0,x0=near?g.joinX:g.ex,y0=near?g.joinY+28:g.ey+32
  if(!Number.isFinite(x0+y0))return
- const k=1-Math.exp(-dt/(near?56:27)),before=g.origin
+ const k=followBezier(dt/((near?198:99)*factor)),before=g.origin
  const endX=near?x0+reach+15*(1-close):x0,endY=y0
  g.mx=(g.mx??before.x)*(1-k)+endX*k;g.my=(g.my??before.y+32)*(1-k)+endY*k
  const gap=(g.mx-x0-reach)*(1-close),delta=(g.my-y0)*(1-close)

@@ -27,7 +27,7 @@ function editSecret(remove){
 function openTextStudio(){
  $('albumSources').close()
  drawOnline($('textForm'),true)
- $('textStudio').showModal()
+ showAction($('textStudio'),false)
 }
 function changeAITab(target){
  if(target===aiTab)return
@@ -102,7 +102,7 @@ function receiveOnline(v){
   $('cloudLayers').style.width='min(80vw, '+(v.size[0]/v.size[1]*59)+'vh)'
   txt('cloudSize',v.size.join(' × ')+' px · PNG · sRGB')
   txt('cloudSavePath',dest);$('cloudSave').disabled=false;$('cloudMix').value=100;cloudOpacity()
-  $('cloudReview').showModal();return true
+  showAction($('cloudReview'),false);return true
  }
  if(v.cloudSaved){
   cloudTicket='';cloudOutput=v.cloudSaved;dropCloud()

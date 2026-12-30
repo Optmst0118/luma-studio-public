@@ -378,7 +378,7 @@ function returnToCoil(){
  if(!anim){endFlight();return true}
  anim.onfinish=()=>{
   if(f!==flight)return
-  layer.animate([{opacity:1},{opacity:0}],{duration:115*motionFactor(),fill:'forwards'}).onfinish=()=>{if(f===flight)endFlight()}
+  layer.animate([{opacity:1},{opacity:0}],{duration:180*motionFactor(),easing:travelEase,fill:'forwards'}).onfinish=()=>{if(f===flight)endFlight()}
  }
  return true
 }

@@ -101,7 +101,7 @@ function refreshPad(){
  if(btn&&!padGesture){
   const row=btn.parentNode
   if(btn.offsetLeft<row.scrollLeft||btn.offsetLeft+btn.offsetWidth>row.scrollLeft+row.clientWidth)
-   row.scrollTo({left:btn.offsetLeft-(row.clientWidth-btn.offsetWidth)/2,behavior:reduced()?'instant':'smooth'})
+   scrollAcross(row,btn.offsetLeft-(row.clientWidth-btn.offsetWidth)/2)
  }
 }
 function createPad(a){

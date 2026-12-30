@@ -116,7 +116,7 @@ function fileCommands(index){
   roomCmd('冲印','Print','print',()=>openLab(),has&&!isBack),
   roomCmd('导出','Export','output',()=>exportBox(),has&&!isBack),
   null,cmd('文件夹侧栏','Folder sidebar',()=>toggleRail(),free&&room==='roll','','',!$('gridview').classList.contains('compact')),
-  cmd('导出记录','Export history',()=>$('log').showModal(),!!$('results').childElementCount),
+  cmd('导出记录','Export history',()=>showAction($('log'),false),!!$('results').childElementCount),
   null,cmd('最小化','Minimize',win('minimize')),cmd('最大化 / 还原','Maximize / Restore',win('maximize')),
   cmd('全屏','Full screen',win('fullscreen'),true,'F11','',fullWindow)]
  default:return [cmd('键盘快捷键','Keyboard shortcuts',()=>showMenuHelp(false),true,'F1'),
@@ -135,12 +135,13 @@ function showMenuHelp(about){
  [menuLang('胶卷','Film'),ribbonPools.get('focus')&&!ribbonPools.get('focus').gl.isContextLost()?'WebGL 2':menuLang('兼容模式','Compatibility')]
  ]:[
  ['F10 · Alt + F',menuLang('打开菜单','Open menu')],['← ↑ ↓ → · Enter',menuLang('选择命令','Navigate menus')],
+ ['← / → · Shift + ← / →',menuLang('冲印 · 切换照片 / 相纸','Print · Photo / Paper')],
  ['G · E',menuLang('选片 · 调整','Select · Adjust')],['C · M · H',menuLang('曲线 · 蒙版 · HDR','Curves · Masks · HDR')],
  ['Ctrl + S',menuLang('应用调整','Apply')],['Ctrl + Z / Y',menuLang('撤回 / 重做','Undo / Redo')],
  ['Ctrl + P / E',menuLang('冲印 / 导出','Print / Export')],['F11',menuLang('全屏','Full screen')],['Esc',menuLang('返回 · 收卷','Back · Rewind')]]
  modal.innerHTML='<div class=row><b>'+(about?menuLang('关于 Luma','About Luma'):menuLang('键盘快捷键','Keyboard shortcuts'))+'</b><button aria-label="'+menuLang('关闭','Close')+'">'+ic('x')+'</button></div>'+rows.map(([k,l])=>'<p><kbd>'+k+'</kbd><span>'+l+'</span></p>').join('')
  modal.querySelector('button').onclick=()=>modal.close()
- modal.showModal()
+ showAction(modal,false)
 }
 function trimMenu(level){
  clearTimeout(menuState.timer)
@@ -199,7 +200,7 @@ function popCommands(anchor,items,level,focus=false){
  if(level&&x+box.width>innerWidth-6)x=r.left-box.width+4
  m.style.left=cap(x,5,innerWidth-box.width-5)+'px'
  m.style.top=cap(y,4,innerHeight-box.height-6)+'px'
- if(!reduced())m.animate([{opacity:0,translate:'0 -3px'},{opacity:1,translate:'0 0'}],{duration:102,easing:'ease-out'})
+ if(!reduced())m.animate([{opacity:0,translate:'0 -3px'},{opacity:1,translate:'0 0'}],{duration:102,easing:travelEase})
  if(focus)m.querySelector('button:enabled')?.focus()
 }
 function openMenu(i,keyboard=false){
@@ -252,7 +253,7 @@ function initAppMenus(){
     const hint={'1':'Ctrl+1','0':'Ctrl+0','+':'Ctrl++','=':'Ctrl++','-':'Ctrl+−'}[e.key]
     command=fileCommands(6).find(x=>x?.hint===hint)
    }
-   else if(overview&&e.ctrlKey&&/^[1-4]$/.test(e.key))command=fileCommands(6)[0].items[+e.key-1]
+   else if(overview&&e.ctrlKey&&/^[1-4]$/.test(e.key))command=fileCommands(6)[2].items[+e.key-1]
    if(command){stop();if(command.ok)command.run()}
    return
   }

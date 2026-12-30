@@ -49,6 +49,23 @@ function queueFilmWindows(){
   filmViewport($('grid'));filmViewport($('strip'))
  })
 }
+function scrollAcross(node,left,instant=false){
+ cancelAnimationFrame(node._scrollMove)
+ const from=node.scrollLeft,to=cap(left,0,Math.max(0,node.scrollWidth-node.clientWidth))
+ if(instant||reduced()||Math.abs(from-to)<1){node.scrollLeft=to;return}
+ if(!node._manualScroll){
+  node._manualScroll=()=>cancelAnimationFrame(node._scrollMove)
+  for(const key of ['pointerdown','wheel'])node.addEventListener(key,node._manualScroll,{passive:true})
+ }
+ const start=performance.now(),duration=325*motionFactor()
+ const move=t=>{
+  if(!node.isConnected)return
+  const p=cap((t-start)/duration)
+  node.scrollLeft=from+(to-from)*rollBezier(p)
+  if(p<1)node._scrollMove=requestAnimationFrame(move)
+ }
+ node._scrollMove=requestAnimationFrame(move)
+}
 function showFilmFrame(area,key=id,instant=false){
  const host=$(area)
  if(!host.clientWidth||!host.clientHeight)return
@@ -61,10 +78,15 @@ function showFilmFrame(area,key=id,instant=false){
    if(y<host.scrollTop||y+m.h>host.scrollTop+host.clientHeight)host.scrollTop=y-(host.clientHeight-m.h)/2
   }else{
    const x=m.x+n*m.dx
-   if(x<host.scrollLeft||x+m.w>host.scrollLeft+host.clientWidth)host.scrollLeft=x-(host.clientWidth-m.w)/2
+   if(x<host.scrollLeft||x+m.w>host.scrollLeft+host.clientWidth)scrollAcross(host,x-(host.clientWidth-m.w)/2,instant||Math.abs(x-host.scrollLeft)>host.clientWidth*3)
   }
   filmViewport(host)
- }else host.querySelector('.sel')?.scrollIntoView({block:'nearest',inline:'center',behavior:area==='strip'&&!instant&&!reduced()?'smooth':'instant'})
+ }else{
+  const chosen=host.querySelector('.sel')
+  if(!chosen)return
+  if(area==='strip')scrollAcross(host,host.scrollLeft+centerX(getBox(chosen))-centerX(getBox(host)),instant)
+  else chosen.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'})
+ }
 }
 function windowFilm(parent,rows){
  const big=rows.length>144

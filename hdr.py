@@ -128,7 +128,7 @@ def mask(m,y,aux,d,patch,rgb=None):
   Y=(Y*max(0,min(n,v)-1)+y0)/max(1,v-1)
  if typ in ('face','person','autoSky'):
   geom=geom_key(d)
-  plane=cached_plane if w*h<=5000000 else semantic_plane
+  plane=cached_plane if w*h<=7000000 else semantic_plane
   z=plane(*aux['_source'],typ,geom,w,h,patch,soft,level)
  elif typ=='sky':
   if 'semanticskymatte' not in aux:raise ValueError('该文件无 Apple 天空蒙版，请改用线性渐变')
@@ -186,17 +186,27 @@ def local(a,w,mode,x=0,y=0,z=0):
  if a.dtype!=np.uint16 or not a.flags.c_contiguous or a.shape!=(*w.shape,3) or w.ndim!=2:raise ValueError("Invalid RGB buffer")
  w=np.ascontiguousarray(w,dtype=np.float32)
  dll.local(a.ctypes.data,w.ctypes.data,w.size,mode,x,y,z)
-def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None):
- if palette.options(d)[0]:palette.apply_styles(a,d,aux,patch)
+def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None,stage=None):
  layers=d.get('masks',[])
+ # Immutable prefix snapshots are invalidated with the developed base.
+ # Never reuse a view overlay, boosted mask or a patch as an ordinary layer.
+ needs_luma=any(m.get('type') in ('shade','light','color','brush') or m.get('protect') for m in layers)
+ reusable=stage is not None and layers and view==-1 and patch is None and not needs_luma and not any(m.get('boost') for m in layers) and a.nbytes<=44000000
+ start=0
+ if reusable:
+  previous=stage.get('layers',())
+  for i,params,buf in reversed(previous):
+   if layers[:i]==params:
+    a[:]=buf;start=i;break
+  snapshots=[entry for entry in previous if entry[0]<=start]
+ if not start and palette.options(d)[0]:palette.apply_styles(a,d,aux,patch)
  if not layers and not d.get('hdr') and not hdr:return a,None
  h,w=a.shape[:2]
- needs_luma=any(m.get('type') in ('shade','light','color','brush') or m.get('protect') for m in layers)
  y=luminance(a).astype('float32')/65535 if needs_luma else np.broadcast_to(np.float32(0),(h,w))
  overlay=None;adjust=None
  if layers:
   for i,m in enumerate(layers):
-   if m.get('disabled'):continue
+   if i<start or m.get('disabled'):continue
    z=mask(m,y,aux,d,patch,a)
    # Positive and negative brush strokes refine a selection even on automatic masks.
    if m.get('touches'):
@@ -222,6 +232,9 @@ def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None):
     del sub
    darkroom.retouch(a,z,m,patch)
    if ev or temp or sat:local(a,z,0,2**(ev/2.2),temp,sat)
+   if reusable and i>=len(layers)-2:
+    snapshots.append((i+1,layers[:i+1],a.copy()))
+  if reusable:stage['layers']=snapshots[-2:]
  gain=None
  if d.get('hdr') or hdr:
   peak=float(aux.get('headroom',1))

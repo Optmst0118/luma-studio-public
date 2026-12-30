@@ -72,7 +72,7 @@ function showImport(empty=false,chosen='',picked=null){
   txt('transferLog','');txt('transferStatus','');txt('transferCancel','取消')
   setMove(false)
   $('transferSubmit').onclick=runImport
-  $('loadRoll').showModal()
+  showAction($('loadRoll'),false)
   if(!chosen)$('newRoll').select()
  }
  if(empty)run()

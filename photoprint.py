@@ -27,6 +27,20 @@ def continuous_tone(crop,tw,th,instant=False):
  sigma=max(.49 if instant else 0,.46 if ratio<.9 else 0,min(2.1,max(0,ratio-1)*.52))
  return cv2.GaussianBlur(image,(0,0),sigma) if sigma>=.32 else image
 
+def mount_print(page,dpi):
+ # Add surround beyond the original paper. Text and the image never rescale.
+ W,H=page.size
+ pad=max(12,round(min(W,H)*.085))
+ shade=Image.new('L',(W+pad*2,H+pad*2))
+ offset=max(1,pad//5)
+ shade.paste(86,(pad,pad+offset,pad+W,pad+H+offset))
+ from PIL import ImageFilter
+ shade=shade.filter(ImageFilter.GaussianBlur(radius=pad*.29))
+ backing=Image.new('RGB',shade.size,'white')
+ backing.paste((31,25,20),(0,0,*shade.size),shade)
+ backing.paste(page,(pad,pad))
+ return backing
+
 def save_page(a,path,cfg,profile,tags):
  W,H,m,dpi=dimensions(cfg)
  h,w=a.shape[:2];iw,ih=W-2*m,H-2*m
@@ -54,6 +68,7 @@ def save_page(a,path,cfg,profile,tags):
  if window and cfg.get('caption'):
   note=caption_strip(cfg['caption'],W,H-top-ih,dpi)
   im.paste(note,(0,top+ih))
+ if cfg.get('mount'):im=mount_print(im,dpi)
  im.save(path,format='JPEG',subsampling=0,quality=98,dpi=(dpi,dpi),icc_profile=profile,exif=tags)
 
 def contact_page(items,cfg,render,path,profile,page_no):

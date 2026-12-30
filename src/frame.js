@@ -157,7 +157,7 @@ function printBatch(){
 }
 function frameFor(f){
  const v=positionFor(f.id)
- return {...layoutKey,...v,autoOrientation:$('direction').value==='auto',caption:catalog[layoutKey.paper].window?noteConfig():{}}
+ return {...layoutKey,...v,mount:!!$('mountPaper').checked,autoOrientation:$('direction').value==='auto',caption:catalog[layoutKey.paper].window?noteConfig():{}}
 }
 let startBatch=false
 function launchBatch(){

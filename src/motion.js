@@ -18,7 +18,8 @@ function p3Surface({bytes,W,H}){
  return c
 }
 function refreshPrintSource(){
- if(!sampleBuffer||!refreshProof||!(room==='print'||printMode))return
+ if(!sampleBuffer||sampleBuffer.id!==id||!refreshProof||!sheetVisible())return
+ if(pageSource&&printSource===id)fadePaper()
  if(printSource!==id){loadNote(id);printSource=id;reelSource=null;$('customTitle').value=''}
  pageSource=proofSource();refreshProof=false;layoutPage()
  if(printMode)summary()
@@ -65,7 +66,8 @@ function placePaper(){
  const px=contactMode?W/2:left+iw/2,py=contactMode?H/2:top+ih/2
  const bound=editBounds()
  const spread=room==='output'&&!contactMode&&sequence.length>1&&$('showSides').checked
- const unit=Math.min((spread?Math.min(bound.width,r.width*.55):bound.width)/(2*Math.max(px,W-px)),Math.max(1,r.height-58)/(2*Math.max(py,H-py)))
+ const unit=(document.body.classList.contains('mountedPrint') ? .91 : 1)*Math.min((spread?Math.min(bound.width,r.width*.55):bound.width)/(2*Math.max(px,W-px)),Math.max(1,r.height-58)/(2*Math.max(py,H-py)))
+ c.style.setProperty('--paperPad',Math.min(W,H)*unit*.085+'px')
  sizeLayer(area,r)
  sizeLayer(c,{x:r.width/2-px*unit,y:r.height/2-py*unit,width:W*unit,height:H*unit})
 }
@@ -129,7 +131,7 @@ function keepFrame(key,s,edit){
  if(photosInMemory.size>6)photosInMemory.delete(photosInMemory.keys().next().value)
 }
 function centerSource(wholePage=false){
- if(wholePage&&sheetVisible())return $('pageCanvas')
+ if(wholePage&&sheetVisible())return $('pageCanvas').dataset.frame===id?$('pageCanvas'):null
  if(sampleBuffer&&renderedId===id){
   if(sampleBuffer.surface)return sampleBuffer.surface
   if(room==='roll'&&$('rollCanvas').dataset.photo===id&&$('rollCanvas').dataset.render===String(seq))return $('rollCanvas')
@@ -226,7 +228,7 @@ function travelLayer(s,from,to,duration,easing,light=1,fan=0){
   pose.offset=.43
   frames.splice(1,0,pose)
   s.style.zIndex=front?25:26
-  s.animate([{zIndex:front?25:26},{zIndex:front?27:24}],{duration:duration*.36,easing:'steps(1,end)',fill:'forwards'})
+  s.animate([{zIndex:front?25:26},{zIndex:front?27:24}],{duration:duration*.36,easing:'cubic-bezier(.96,0,1,.04)',fill:'forwards'})
  }else{s.style.zIndex=25}
  const anim=s.animate(frames,{duration,easing,fill:'both'})
  s._leg={start:from,end:to,anim,mid}
@@ -279,7 +281,7 @@ function holdForReal(f){
  if(f!==flight||f.handing)return
  const onPaper=sheetVisible()
  const node=focusBox(f.type==='route',f.sheet)?.node
- const ready=room==='roll'?usable(node)&&(node.dataset.photo||node.dataset.key||id)===id:onPaper?printSource===id&&!!pageSource:!presenting&&!img.hidden&&renderedId===id
+ const ready=room==='roll'?usable(node)&&(node.dataset.photo||node.dataset.key||id)===id:onPaper?printSource===id&&!!pageSource&&$('pageCanvas').dataset.frame===id:!!(arrivalLayer&&room==='edit'&&resetView)||!presenting&&!img.hidden&&renderedId===id
  if(!ready){
   f.waiting=true
   if(node instanceof HTMLImageElement&&!f.watched){f.watched=true;node.addEventListener('load',resumeTravel,{once:true})}
@@ -300,8 +302,8 @@ function holdForReal(f){
  // One complete composited frame with both layers present before hand-off.
  requestAnimationFrame(()=>requestAnimationFrame(()=>{
   if(f!==flight)return
-  if(!f.el||reduced()||f.type==='swap'){endFlight();return}
-  const dissolve=f.el.animate([{opacity:1},{opacity:0}],{duration:135*motionFactor(),easing:'ease-out',fill:'forwards'})
+  if(!f.el||reduced()){endFlight();return}
+  const dissolve=f.el.animate([{opacity:1},{opacity:0}],{duration:210*motionFactor(),easing:travelEase,fill:'forwards'})
   dissolve.onfinish=()=>{if(f===flight)endFlight()}
  }))
 }
@@ -352,7 +354,7 @@ function fadeControls(){
  }
  if(!ghost.childElementCount)return
  document.body.append(ghost)
- const exit=ghost.animate([{opacity:.93,translate:'0 0'},{opacity:0,translate:'0 -8px'}],{duration:145*motionFactor(),easing:'ease-out',fill:'forwards'})
+ const exit=ghost.animate([{opacity:.93,translate:'0 0'},{opacity:0,translate:'0 -8px'}],{duration:145*motionFactor(),easing:travelEase,fill:'forwards'})
  exit.onfinish=exit.oncancel=()=>ghost.remove()
 }
 function animateFurniture(next,dir,origin,duration){
@@ -427,7 +429,9 @@ function startRoom(next){
  })
 }
 function switchPhoto(next){
- if(!id||overview||!active()||id===next.id||reduced()||sheetVisible()&&contactMode)return
+ if(!id||overview||!active()||id===next.id)return
+ paperVeil?.remove();paperVeil=null
+ if(reduced()||sheetVisible()&&contactMode){endFlight();return}
  const rows=room==='roll'?gridRows:sequence
  const dir=stepDirection||(rows.indexOf(next)>=rows.indexOf(active())?1:-1)
  const sheet=sheetVisible(),before=focusBox(false,sheet)
@@ -453,7 +457,7 @@ function switchPhoto(next){
  }
  endFlight(outgoing)
  prepareFrame(next)
- const early=incoming||(!sheet&&usable(wingSource)&&begin?.width?captureSurface(wingSource,begin):null)
+ const early=incoming||(usable(wingSource)&&begin?.width?captureSurface(wingSource,begin):null)
  if(outgoing)outgoing.style.zIndex=26
  if(early)early.style.zIndex=25
  if(early&&!incoming)early.style.filter=wingLight||'brightness(.65)'
@@ -463,9 +467,10 @@ function switchPhoto(next){
 }
 function runSwap(f){
  if(f!==flight||!f.deferred||id!==f.key)return
- const loaded=sheetVisible()?printSource===id:renderedId===id&&!img.hidden
+ const loaded=sheetVisible()?printSource===id&&!!pageSource&&$('pageCanvas').dataset.frame===id:renderedId===id&&!img.hidden
  const source=loaded?centerSource(f.sheet):preparedPhoto(f.next)
- if(f.sheet&&!loaded||!f.el&&!usable(source))return
+ if(f.sheet&&!loaded){if(usable(source)&&refreshProof)previewOnPaper(f.next);return}
+ if(!f.el&&!usable(source))return
  const dest=focusBox(false,f.sheet,aspect(source)||aspect(f.el))
  if(!dest?.box)return
  f.deferred=false
@@ -482,7 +487,7 @@ function runSwap(f){
  const previous=wingFor(f.leaving,-side)
  const end=previous?._deck||deckBox(-side,wingRect(-side,host,to))
  const physical=room==='print'||room==='output'
- const duration=(physical?552:412)*motionFactor()
+ const duration=(physical?425:385)*motionFactor()
  const shuffle='cubic-bezier(.36,.09,.19,1)'
  if(f.out){
   const anim=physical?shuffleCard(f.out,f.old,end,-side,false,duration):travelLayer(f.out,f.old,end,duration,shuffle,.6,side)

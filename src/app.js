@@ -102,13 +102,13 @@ function tiles(){
  syncChecks();scheduleStripLooks()
 }
 function badge(f){document.querySelectorAll('[data-key="'+f.id+'"] em').forEach(e=>{e.hidden=!f.d.rating;e.textContent=f.d.rating+'★'})}
-function openFile(f){if(padGesture)endPad();if(probeDrag)finishProbe();clearProbe();matteRequest=null;closePhotoMenu();$('labButton').classList.remove('waiting');labPhoto=null;if(!f||painting||shapeDrag||curveDrag||hDrag)return;switchPhoto(f);freeCrop();releaseSurfaces();$('readout').hidden=true;pickRegion=false;refine=pickingColor=false;sampleBuffer=null;frameStats=null;inspectExposure=0;overlay=-1;maskIndex=0;clearTimeout(qualityTimer);cancelAnimationFrame(pendingFast);pendingFast=null;
+function openFile(f){if(padGesture)endPad();if(probeDrag)finishProbe();clearProbe();matteRequest=null;closePhotoMenu();$('labButton').classList.remove('waiting');labPhoto=null;if(!f||painting||shapeDrag||curveDrag||hDrag)return;switchPhoto(f);clearArrival();freeCrop();releaseSurfaces();$('readout').hidden=true;pickRegion=false;refine=pickingColor=false;sampleBuffer=null;retireMappings();frameStats=null;inspectExposure=0;overlay=-1;maskIndex=0;clearTimeout(qualityTimer);cancelAnimationFrame(pendingFast);pendingFast=null;
  flush();if(!id&&f.d.hdr&&!isNegative(f)&&prefs.panel==null)panel=5;whole=false;id=f.id;d=f.d;aiMode=false;split=false;resetView=true;queued=null
  $('empty').hidden=true;$('photo').hidden=true;txt('name',f.name);$('name').title=f.file;$('loading').hidden=false;$('loading').style.backgroundImage=f.thumb?'url("/'+f.id+'-hd.jpg")':'none'
  txt('dims',f.w?f.w+' × '+f.h:'正在解码');txt('meta',f.meta||'');$('exportBtn').disabled=false
  document.querySelectorAll('.tile.sel').forEach(b=>b.classList.remove('sel'));document.querySelectorAll('.tile[data-key="'+id+'"]').forEach(b=>b.classList.add('sel'));showFilmFrame('strip')
  syncChecks(false);if(files.length>144)requestFilmThumbs()
- if(room==='edit')showPanel()
+ if(room==='edit'){showPanel();updateArrival(f)}
  else{panelStale=true;actions()}
  stageChange();stars();clearTimeout(rollRenderTimer)
  if(overview&&room==='roll')return
@@ -191,7 +191,7 @@ function render(fast=false){
  clearDetail()
  ticket++
  if(!fast)lastFinalTicket=ticket
- if(fast&&liveGrade()){lastDirectTicket=ticket;return}
+ if(fast&&(tryTone()||liveGrade())){lastDirectTicket=ticket;return}
  const state=fast&&!styleDraft?{id,d}:previewState()
  const padGrade=state.d.palette||state.d.rollLook?.params?.palette
  const tonePreview=panel===0&&fast&&!['sharp','noise','clarity','texture','chromaNoise','glow','grain','vignette'].some(k=>d[k]||d.rollLook?.params?.[k])
@@ -202,8 +202,14 @@ function render(fast=false){
   if(fast&&(tonePreview||panel===1)&&pipeline&&!gamutWarning&&$('orig')._pixels&&performance.now()-lastCPUPreview<104)return
  }
  lastCPUPreview=performance.now()
- send({op:'preview',limit:active()?._safeSize||previewLimit(),needInfo:!active()?.w,ticket,overlay,...state,fast,zoomAI:aiMode})
+ const tone=fast&&rawToneKey(state.d)
+ if(tone){
+  if(toneRequests.size>=16)toneRequests.delete(toneRequests.keys().next().value)
+  toneRequests.set(ticket,{key:tone,values:toneParams(state.d)})
+ }
+ send({op:'preview',gpuTone:!!tone,shared:bridgeEnabled,arrival:!fast&&!styleDraft&&resetView&&!overview&&!developedPhoto(active())&&(room==='edit'||room==='roll'||sheetVisible()),limit:active()?._safeSize||previewLimit(),needInfo:!active()?.w,ticket,overlay,...state,fast,zoomAI:aiMode})
 }
+const recentBases=new Map()
 let sourceFrame=null,sourceVersion=-1
 function fetchimg(path){let im=new Image;im.src='/'+path;return im.decode().then(()=>im)}
 function draw(){
@@ -250,7 +256,7 @@ window.onresize=()=>{
   if(!aiMode&&frameStats&&!lastFast&&Math.max(w,h)<Math.min(previewLimit(),Math.max(...outputSize(false)))*.91)render()
  },260)
 }
-window.onkeydown=e=>{if(e.target.matches('input,select,textarea')||document.querySelector('dialog:modal'))return
+window.onkeydown=e=>{if(e.target.closest('.actionSheet')||e.target.matches('input,select,textarea')||document.querySelector('dialog:modal'))return
  if(room==='roll'&&overview){
   if(e.key==='Escape'&&coil){closeCoil();return}
   if(e.ctrlKey&&['1','2','3','4'].includes(e.key)){e.preventDefault();setShelfMode(['folders','rack','lanes','list'][+e.key-1])}
@@ -265,10 +271,10 @@ window.onkeydown=e=>{if(e.target.matches('input,select,textarea')||document.quer
  if(e.key==='Escape'&&room!=='roll'){backRoom();return}
  if(e.code==='Space'&&room==='roll'){e.preventDefault();toggleSelection();return}
  if(e.code==='Space'){e.preventDefault();peek=true;draw()}
- if(room==='print'&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();nextPaper(e.key==='ArrowLeft'?-1:1);return}
+ if(room==='print'&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();const dir=e.key==='ArrowLeft'?-1:1;if(e.shiftKey)nextPaper(dir);else proofStep(dir);return}
  if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1);if(/^[0-5]$/.test(e.key))rate(+e.key);if('hmcj'.includes(e.key)&&room!=='edit')library(false);if(e.key==='h')tab(5);if(e.key==='m')tab(6);if(e.key==='j')toggleClip();if(e.key==='c')tab(7);if(e.key==='g')library(true);if(e.key==='e')library(false);if(e.key==='\\')toggle()}
 window.onkeyup=e=>{if(e.code==='Space'){peek=false;draw()}}
-function professional(){if(!id)send({op:'library'});else $('rr').showModal()}
+function professional(){if(!id)send({op:'library'});else showAction($('rr'))}
 function rr(edited){$('rr').close();if(busy)return toast('请先完成当前任务');job='rr';send({op:'rr',...current(),edited})}
 // Managed rolls own their full sequence. Loose selections may span directories.
 function exportRoll(){
@@ -330,7 +336,7 @@ function revealResult(){
 function beginReceipt(total){
  $('printNow').hidden=true;
  delivery={start:Date.now(),n:total??batch().length,idx:1,dir:dest,errors:[]}
- $('receipt').hidden=$('showReceipt').hidden=$('abortExport').hidden=$('abortExport').disabled=false
+ $('receipt').hidden=true;$('showReceipt').hidden=$('abortExport').hidden=$('abortExport').disabled=false;stackDelivery()
  $('findExport').hidden=true;txt('abortExport','取消导出');txt('receiptError','');txt('receiptPath',dest)
  txt('receiptTitle','正在导出');txt('receiptStep','准备处理');$('receiptBar').removeAttribute('value')
  clockReceipt()
@@ -359,12 +365,13 @@ function updateReceipt(v){
  if(v.failed||v.fallback||v.error&&!v.bad){r.errors.push(v.reason||v.note||v.error);txt('receiptError',r.errors.at(-1))}
  if(v.done){
   clockReceipt();r.done=true
-  $('receipt').hidden=false;$('abortExport').hidden=true
+  $('abortExport').hidden=true
   $('printNow').hidden=!r.printable;$('findExport').hidden=!r.path
   bar.max=r.n;bar.value=count+failed
   txt('receiptTitle',v.cancelled?'导出已取消':!count?'导出失败':failed?'部分导出成功':'导出完成')
   txt('receiptStep','已保存 '+count+' / '+r.n+' 张'+(failed?' · '+failed+' 张失败':'')+(count>1?' · 下方显示最后一张':''))
  }
+ deliveryUpdate(v,r)
 }
 function summary(){
  const rollOption=$('range').querySelector('[value=roll]')
@@ -372,6 +379,7 @@ function summary(){
  let f=$('fmt').value,n=batch().length,ai=batch().filter(x=>x.d.model>=0&&x.d.mix!==0).length
  $('exifrow').hidden=isBack||(!printMode&&f==='copy')||printMode&&contactMode
  $('keepGPS').disabled=!$('keepExif').checked
+ syncOutputChoices(n)
  if(!n){$('submit').disabled=true;return}
  if(!printMode||!contactMode)describeExport(printMode?'print':f)
  if(printMode){
@@ -379,7 +387,7 @@ function summary(){
   txt('recipe',contactMode?'接触印样 · '+sheetRows().length+' 帧 · '+Math.ceil(sheetRows().length/layoutKey.perPage)+' 页':'冲印文件 · JPEG · sRGB · 质量 98')
   txt('purpose',$('paperSize').textContent+' · '+layoutKey.dpi+' PPI')
   $('needsHDR').hidden=true;$('submit').disabled=busy||refreshProof||printSource!==id
-  txt('summary',contactMode?'按帧号分组 · 从 Luma-Contact-01.jpg 开始':(n>1?'逐张生成 · 独立构图 · 同名自动编号':'完成后可直接打印'))
+  mountedDetails();txt('summary',contactMode?'按帧号分组 · 从 Luma-Contact-01.jpg 开始':(n>1?'逐张生成 · 独立构图 · 同名自动编号':'完成后可直接打印'))
   txt('submit',refreshProof||printSource!==id?'正在读取照片…':contactMode?'生成接触印样':'冲印导出 '+n+' 张');return
  }
  $('qualityrow').hidden=!['jpg','p3jpg','hdr','pq'].includes(f);$('longrow').hidden=f==='copy'
@@ -388,7 +396,7 @@ function summary(){
  const missing=['hdr','linear','pq'].includes(f)?batch().filter(r=>!r.d.hdr).length:0
  $('needsHDR').hidden=!missing
  if(missing)txt('enableBatch','为 '+missing+' 张照片启用 HDR…')
- $('submit').disabled=!!missing||f!=='copy'&&!$('limit').validity.valid
+ $('submit').disabled=busy||!!missing||f!=='copy'&&!$('limit').validity.valid
  txt('submit',isBack?'保存并回传':(batch().some(changed)&&f!=='copy'?'应用并导出 ':'导出 ')+n+' 张')
 }
 $('limit').onchange=summary
@@ -405,6 +413,7 @@ function batchEnableHDR(){
  })
 }
 function startExport(committed=false,confirmed=false){
+ if(busy)return
  if(printMode&&(refreshProof||printSource!==id))return toast('正在读取照片…');if(printMode)return makePage(confirmed)
  if(!batch().length)return; if(!confirmed&&$('fmt').value!=='copy'){
   let gen=batch().filter(f=>f.d.model===5&&f.d.mix>0&&!(f===active()&&whole))
@@ -415,6 +424,7 @@ function startExport(committed=false,confirmed=false){
  $('submit').disabled=true
 }
 function receive(v){
+ if(v.arrival){receiveArrival(v);return}
  if(v.surface){receiveSurface(v);return}
  if(v.fullWindow!=null){fullWindow=!!v.fullWindow;return}
  if(v.scanKey&&v.scanKey!==directoryTicket)return
@@ -477,22 +487,33 @@ function receive(v){
  let t=v.render
  if(sourceVersion!==v.version||!sourceFrame){
   baseTransfer?.abort();baseTransfer=new AbortController()
-  sourceVersion=v.version;sourceFrame=readFrame(v.before+'?v='+sourceVersion,v.w,v.h,baseTransfer.signal)
+  sourceVersion=v.version
+  const cached=recentBases.get(!!v.fast)
+  if(cached?.version===v.version&&cached.id===id)sourceFrame=Promise.resolve(cached.bytes)
+  else{
+   const signal=baseTransfer.signal
+   sourceFrame=readFrame(v.before+'?v='+v.version,v.w,v.h,signal).then(bytes=>{
+    if(!signal.aborted&&v.id===id)recentBases.set(!!v.fast,{version:v.version,id,bytes})
+    return bytes
+   })
+  }
  }
  if(!v.fast)previewTransfer?.abort();previewTransfer=new AbortController()
-   Promise.all([sourceFrame,readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal)]).then(([a,b])=>{
- if(t<=seq||t<=lastDirectTicket||v.id!==id||cropIntent&&t<=cropIntent.baseline||t!==ticket&&(!v.fast||t<=lastFinalTicket))return;seq=t;if(!painting&&!probeDrag&&t===ticket)$('ink').width=1
+   const mapped=v.payload
+   if(mapped){delete v.payload;v.claimed=true}
+   Promise.all([sourceFrame,mapped||readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal)]).then(([a,b])=>{
+ if(v.gpuTone&&(!toneRequests.has(t)||!device))return;if(t<=seq||t<=lastDirectTicket||v.id!==id||cropIntent&&t<=cropIntent.baseline||t!==ticket&&(!v.fast||t<=lastFinalTicket))return;seq=t;if(!painting&&!probeDrag&&t===ticket)$('ink').width=1
  paintPair(a,b,v)
  frameGeometry=t===ticket&&!v.fast?geometryKey(d):''
  noteSubmission(t)
  lastFast=v.fast
- if(!aiMode&&overlay===-1){
-  sampleBuffer={bytes:b,W:v.w,H:v.h}
+ if(!aiMode&&overlay===-1&&!v.gpuTone){
+  sampleBuffer={id:v.id,bytes:b,W:v.w,H:v.h}
   if(!v.fast&&room==='edit'&&window.requestIdleCallback)requestIdleCallback(()=>{
-   if(id===v.id&&seq===t&&ticket===t&&room==='edit'&&!drag&&!painting&&!flight)transferSurface()
+   if(id===v.id&&seq===t&&ticket===t&&room==='edit'&&!drag&&!painting&&sampleBuffer){const proof=transferSurface();rememberProof(active(),proof,Math.max(proof.width,proof.height))}
   })
  }
- whole=v.whole;if(renderedId!==id){renderedId=id;if(room==='edit'||room==='output')revealPhoto(img)}updateRoll(true);if(t===ticket&&!v.fast)refreshPrintSource();if(labPhoto===id&&t===ticket&&!v.fast&&sampleBuffer)openLab();updateAI();$('loading').hidden=true;$('photo').hidden=false
+ if(room==='output'&&!v.fast)syncOutputThumb();finishArrival();whole=v.whole;if(renderedId!==id){renderedId=id;if(room==='edit'||room==='output')revealPhoto(img)}updateRoll(true);if(t===ticket&&!v.fast)refreshPrintSource();if(labPhoto===id&&t===ticket&&!v.fast&&sampleBuffer)openLab();updateAI();$('loading').hidden=true;$('photo').hidden=false
  let newRatio=Math.abs(w/h-v.w/v.h)>.01,adjust=w/v.w;w=v.w;h=v.h
  if(resetView||newRatio){resetView=false;fit()}else{z*=adjust;draw()}
  if(!v.fast&&t===ticket){
@@ -508,7 +529,7 @@ function receive(v){
    active()._safeSize=1920;render();return
   }
   stopCrop();endFlight();toast('预览读取失败，请重新选择照片')
- })}
+ }).finally(()=>retireMappings(mapped))}
  if(v.stage){if(job==='patch')txt('flash',v.stage+' · '+(models[d.model]?.[1]||''));busy=true;stage=v.stage;txt('message',stage);$('stop').hidden=false;$('track').hidden=true}
  if(v.index){record(v.index+' / '+v.count+'  '+v.stage)}
  if(v.progress){
@@ -525,7 +546,8 @@ function receive(v){
  if(v.error&&v.bad===ticket&&!active()?._safeSize&&id&&/memory|allocate|allocation|bad_alloc|内存/i.test(v.error)){
   active()._safeSize=1920;render();return
  }
- if(v.error&&v.bad===ticket)stopCrop()
+ if(v.error&&v.bad===ticket){stopCrop();clearArrival()}
+ if(v.error&&v.bad===ticket&&sheetVisible()){refreshProof=false;endFlight();if(!pageSource)printSource='';if(printMode)$('submit').disabled=true}
  if(v.error){$('labButton').classList.remove('waiting');labPhoto=null;pendingSave=null;toast(v.error);record(v.error);if(v.bad===ticket){endFlight();$('loading').hidden=true;txt('dims','预览失败')}txt('message','请查看任务记录')}
  if(v.done){txt('flash','');busy=false;if(room==='output')summary();updateAI();$('stop').hidden=$('track').hidden=true;if($('netForm'))drawOnline($('netForm'),false);txt('message',v.cancelled?'已取消':job==='export'?'已导出 '+count+' 张'+(failed?' · '+failed+' 张失败':''):'就绪');job=''
  if(queued){let a=queued;queued=null;if(a.id===id&&panel===2)testPatch()}}

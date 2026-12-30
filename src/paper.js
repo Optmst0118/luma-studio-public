@@ -21,6 +21,20 @@ function choosePaper(i){
  turnStock(Math.sign(order.indexOf(i)-order.indexOf(old)))
  restoreSheet(i);layoutPage()
 }
+function proofStep(dir){
+ if(room!=='print')return
+ if(contactMode)sheetStep(dir)
+ else stepInOrder(dir)
+}
+function updateProofArrows(){
+ const i=sequence.indexOf(active()),pages=Math.ceil(sheetRows().length/Math.max(1,+$('perPage').value))
+ for(const dir of [-1,1]){
+  const button=document.querySelector(dir<0?'.paperPrev':'.paperNext')
+  button.disabled=contactMode?sheetIndex+dir<0||sheetIndex+dir>=pages:!adjacent(sequence,i,dir)
+  const name=contactMode?(dir<0?menuLang('上一页','Previous page'):menuLang('下一页','Next page')):(dir<0?menuLang('上一张照片','Previous photo'):menuLang('下一张照片','Next photo'))
+  button.title=name+(dir<0?'  ←':'  →');button.setAttribute('aria-label',name)
+ }
+}
 function nextPaper(step){
  const order=stockOrder(),at=order.indexOf(+$('paper').value)
  choosePaper(order[Math.min(order.length-1,Math.max(0,at+step))])
@@ -54,11 +68,10 @@ function syncReel(i){
  if(!active)return
  for(const b of row.children)b.setAttribute('aria-pressed',String(b===active))
  if(rebuild||priorPaper!==i){
-  row.scrollTo({left:active.offsetLeft+(active.offsetWidth-row.clientWidth)/2,behavior:rebuild||reduced()?'instant':'smooth'})
+  scrollAcross(row,active.offsetLeft+(active.offsetWidth-row.clientWidth)/2,rebuild)
   priorPaper=i
  }
- document.querySelector('.paperPrev').disabled=!at
- document.querySelector('.paperNext').disabled=index===order.length
+ updateProofArrows()
 }
 function setupPaperSwipe(){
  const row=$('paperReel'),canvas=$('pageCanvas')

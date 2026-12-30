@@ -20,12 +20,53 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use windows_core::{Interface, HSTRING};
 use wry::{http::Response, WebViewBuilder};
+// Python publishes a new immutable Local mapping per rendered image. Map only
+// the requested chunk, copy directly into WebView's read-only outbound buffer,
+// and release our handle. File-backed previews are still accepted.
+fn ram_size(name: &str) -> Option<usize> {
+    let (prefix, rest) = name.strip_suffix(".pix")?.split_once("-ram-")?;
+    let (pid, frame) = prefix.split_once("-after")?;
+    pid.parse::<u32>().ok()?;
+    let (token, size) = rest.split_once('-')?;
+    if frame.len()>12 || token.len()!=20 || !token.bytes().all(|c|c.is_ascii_hexdigit()) {return None;}
+    size.parse().ok().filter(|n| (8..=128*1024*1024).contains(n))
+}
+fn read_ram(name: &str, offset: usize, target: &mut [u8]) -> Option<()> {
+    use std::ffi::c_void;
+    #[link(name="kernel32")]
+    extern "system" {
+        fn OpenFileMappingW(access:u32, inherit:i32, name:*const u16) -> *mut c_void;
+        fn MapViewOfFile(h:*mut c_void, access:u32, high:u32, low:u32, size:usize) -> *const u8;
+        fn UnmapViewOfFile(view:*const u8) -> i32;
+        fn CloseHandle(h:*mut c_void) -> i32;
+    }
+    if target.is_empty() || offset.checked_add(target.len())?>ram_size(name)? {return None;}
+    let tag:Vec<u16>=format!(r"Local\Luma-{name}").encode_utf16().chain([0]).collect();
+    unsafe {
+        let map=OpenFileMappingW(4,0,tag.as_ptr());
+        if map.is_null(){return None;}
+        let data=MapViewOfFile(map,4,0,offset as u32,target.len());
+        CloseHandle(map);
+        if data.is_null(){return None;}
+        std::ptr::copy_nonoverlapping(data,target.as_mut_ptr(),target.len());
+        UnmapViewOfFile(data);
+    }
+    Some(())
+}
 // Bound individual WebView2 responses when transferring 16-bit RGBA surfaces.
 fn surface_bytes(path: &std::path::Path, query: Option<&str>) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     const PART: u64 = 8 * 1024 * 1024;
     let part = query.and_then(|q| q.split('&').find_map(|s| s.strip_prefix("part=")))
         .and_then(|n| n.parse::<u32>().ok());
+    if let Some(name)=path.file_name().and_then(|n|n.to_str()) {
+        if let Some(size)=ram_size(name){
+            let offset=part.unwrap_or(0) as usize * PART as usize;
+            let mut data=vec![0;size.saturating_sub(offset).min(PART as usize)];
+            read_ram(name,offset,&mut data).ok_or(std::io::ErrorKind::NotFound)?;
+            return Ok(data);
+        }
+    }
     if let Some(index) = part {
         let mut f = fs::File::open(path)?;
         f.seek(SeekFrom::Start(u64::from(index) * PART))?;
@@ -75,16 +116,24 @@ impl FrameBridge {
         // A venv launcher and its Python interpreter have different PIDs.
         let (pid, frame) = name.split_once('-')?;
         pid.parse::<u32>().ok()?;
-        if !["after","before","tile-a","tile-b"].iter().any(|key| frame.starts_with(key))
+        if !["after","before","tile-a","tile-b","proof","plain"].iter().any(|key| frame.starts_with(key))
             || !name.ends_with(".pix") || name.len() > 84
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
             || part > 512 { return None; }
-        let mut file = fs::File::open(cache.join(name)).ok()?;
         let offset = part * MAX;
-        let count = file.metadata().ok()?.len().checked_sub(offset)?.min(MAX);
+        let mut src=None;
+        let length=if let Some(len)=ram_size(name) {len as u64} else {
+            let mut file=fs::File::open(cache.join(name)).ok()?;
+            let len=file.metadata().ok()?.len();
+            if offset!=0 {file.seek(SeekFrom::Start(offset)).ok()?;}
+            src=Some(file);
+            len
+        };
+        let count = length.checked_sub(offset)?.min(MAX);
         if count == 0 { return None; }
-        if offset != 0 { file.seek(SeekFrom::Start(offset)).ok()?; }
-        let info = HSTRING::from(format!(r#"{{"luma":{id}}}"#));
+        let info = if let Some(frame)=q.get("push") {
+            HSTRING::from(json!({"preview":frame}).to_string())
+        } else { HSTRING::from(format!(r#"{{"luma":{id}}}"#)) };
         // WebView2 owns a fresh mapping of exactly count bytes. No other
         // process can access it until read_exact succeeds and we publish it.
         unsafe {
@@ -93,7 +142,7 @@ impl FrameBridge {
             buffer.Buffer(&mut addr).ok()?;
             if addr.is_null() { return None; }
             let bytes = std::slice::from_raw_parts_mut(addr, count as usize);
-            file.read_exact(bytes).ok()?;
+            if let Some(mut f)=src {f.read_exact(bytes).ok()?;} else {read_ram(name,offset as usize,bytes)?;}
             self.web.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, &info).ok()?;
         }
         Some(())
@@ -233,6 +282,15 @@ fn main() {
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(v) => {
+                // A fast preview fits a single mapping. Deliver pixels and
+                // ticket together, bypassing a script round trip per movement.
+                if v["fast"] == true && v["render"].is_number() &&
+                   v["after"].as_str().and_then(ram_size).is_some_and(|s| s<=8*1024*1024) {
+                    if let Some(b)=bridge.as_ref() {
+                        let push=json!({"file":v["after"],"part":0,"push":v});
+                        if b.post(&cache,&push,0).is_some(){ return; }
+                    }
+                }
                 let _ = view.evaluate_script(&format!("receive({v})"));
             }
             Event::WindowEvent {

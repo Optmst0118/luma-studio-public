@@ -24,12 +24,21 @@ async function initGraphics(){
    return vec4f(p[i],0,1);
   }
   @group(0) @binding(0) var sourceTex:texture_2d<u32>;
-  @group(0) @binding(1) var<uniform> opts:vec4f;
+  struct Tuning { display:vec4f, tone:vec4f }
+  @group(0) @binding(1) var<uniform> config:Tuning;
   @fragment fn fs(@builtin(position) pos:vec4f)->@location(0) vec4f {
    let pixel=vec4f(textureLoad(sourceTex,vec2i(pos.xy),0))/65535.0;
-   let p=pixel.rgb;
+   let opts=config.display;
+   var p=pixel.rgb;
+   var gain=pixel.a*4.;
+   if(config.tone.w>0.){
+    gain=clamp(gain*config.tone.x,0.,4.);
+    let y=dot(p,vec3f(.2289746,.6917385,.0792869));
+    let scale=1.+config.tone.z*(1.-y)*(1.-y)*1.7+config.tone.y*(.105*gain-.215*y*y*y);
+    p=round(clamp(p*scale,vec3f(0.),vec3f(1.))*65535.)/65535.;
+   }
    let linear=select(pow((p+0.055)/1.055,vec3f(2.4)),p/12.92,p<=vec3f(0.04045));
-   let value=linear*exp2(pixel.a*4.0*opts.x+opts.y);
+   let value=linear*exp2(gain*opts.x+opts.y);
    let stripe=((u32(pos.x)+u32(pos.y))/9u)%2u;
    if(opts.z>0.5 && stripe==0u){
     if(max(p.r,max(p.g,p.b))>0.9999){return vec4f(1,0.2,0.28,1);}
@@ -57,7 +66,7 @@ async function initGraphics(){
 function configure(ctx,hdr){
  ctx.configure({device,format:'rgba16float',alphaMode:'opaque',colorSpace:'display-p3',toneMapping:{mode:hdr?'extended':'standard'},usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC})
 }
-function dispatch(ctx,width,height,bytes,hdr,readback,ev=0,warn=false){
+function dispatch(ctx,width,height,bytes,hdr,readback,ev=0,warn=false,tone=null){
  let tex=ctx._frame
  if(!tex||tex.width!==width||tex.height!==height){
   tex?.destroy();ctx._frame=tex=device.createTexture({size:[width,height],format:'rgba16uint',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
@@ -71,8 +80,8 @@ function dispatch(ctx,width,height,bytes,hdr,readback,ev=0,warn=false){
   }
   ctx._last=bytes
  }
- const uniform=ctx._uniform??=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
- device.queue.writeBuffer(uniform,0,new Float32Array([hdr?1:0,ev,warn?1:0,0]))
+ const uniform=ctx._uniform??=device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+ device.queue.writeBuffer(uniform,0,new Float32Array([hdr?1:0,ev,warn?1:0,0,...(tone||[0,0,0,0])]))
  if(ctx._bound!==tex){
   ctx._bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:tex.createView()},{binding:1,resource:{buffer:uniform}}]})
   ctx._bound=tex
@@ -94,7 +103,15 @@ function refreshSurface(){
 const surfacePart=8*1024*1024
 let previewTransfer=null,baseTransfer=null
 let frameSerial=0,bridgeEnabled=!!window.chrome?.webview?.releaseBuffer
-const inFlightFrames=new Map()
+const inFlightFrames=new Map(),shownMappings=new Set()
+function retireMappings(bytes){
+ if(bytes)shownMappings.add(bytes)
+ for(const a of shownMappings){
+  if(a===$('out')._pixels||a===sampleBuffer?.bytes)continue
+  shownMappings.delete(a)
+  window.chrome.webview.releaseBuffer(a.buffer)
+ }
+}
 function frameUnavailable(i){
  const request=inFlightFrames.get(i)
  if(!request)return
@@ -102,7 +119,14 @@ function frameUnavailable(i){
 }
 if(bridgeEnabled)window.chrome.webview.addEventListener('sharedbufferreceived',event=>{
  const i=event.additionalData?.luma,request=inFlightFrames.get(i)
- const buf=event.getBuffer()
+ const buf=event.getBuffer(),v=event.additionalData?.preview
+ if(v){
+  try{
+   if(buf.byteLength===v.w*v.h*8)v.payload=new Uint16Array(buf)
+   receive(v)
+  }finally{if(!v.claimed)window.chrome.webview.releaseBuffer(buf)}
+  return
+ }
  try{
   if(!request)return
   // The original, inspector and loupe retain this image after presentation.
@@ -129,7 +153,7 @@ function nativePixels(name,part,signal,dest){
 async function readFrame(name,width,height,signal){
  const bytes=width*height*8
  const get=async (suffix,part=0,dest=null)=>{
-  if(bridgeEnabled&&!name.includes('-proof')&&!name.includes('-plain')){
+  if(bridgeEnabled){
    signal?.throwIfAborted()
    const chunk=await nativePixels(name,part,signal,dest)
    signal?.throwIfAborted()
@@ -157,7 +181,28 @@ async function readFrame(name,width,height,signal){
  await Promise.all([part(),part()])
  return new Uint16Array(dst.buffer)
 }
+// Once masks, skin and LUT have been developed, varying RAW HDR only
+// needs one fragment pass. Any upstream edit invalidates this exact signature.
+const toneRequests=new Map()
+let rawToneFrame=null
+function rawToneKey(p){
+ if(!device||!pipeline||!$('gpuPreview').checked||room!=='edit'||panel!==5||!p.hdr||!active()?.linearRaw||overlay!==-1||whole||aiMode||styleDraft||resetView||inspectExposure||gamutWarning||p.masks?.some(m=>m.boost))return ''
+ const {strength,compress,fill,...rest}=p
+ return signatureFor(active(),rest)
+}
+function toneParams(p){return [(p.strength??100)/100,(p.compress||0)/100,(p.fill||0)/100,1]}
+function tryTone(){
+ if(!rawToneFrame||rawToneFrame.key!==rawToneKey(d))return false
+ const out=$('out'),ctx=out._setup&&out.getContext('webgpu')
+ if(!ctx||ctx._last!==rawToneFrame.bytes||ctx._frame?.width!==out.width||ctx._frame.height!==out.height)return false
+ try{
+  dispatch(ctx,out.width,out.height,rawToneFrame.bytes,extended,null,0,false,toneParams(d))
+  txt('perf','GPU');return true
+ }catch{rawToneFrame=null;return false}
+}
 function releaseSurfaces(){
+ rawToneFrame=null;toneRequests.clear()
+ recentBases.clear()
  previewTransfer?.abort();baseTransfer?.abort()
  sourceVersion=-1;sourceFrame=null
  for(const key of ['orig','out','tileB','tileA']){
@@ -168,17 +213,20 @@ function releaseSurfaces(){
  }
 }
 function paintPair(a,b,v){
+ rawToneFrame=null
+ const request=v.gpuTone&&toneRequests.get(v.render)
+ if(request)rawToneFrame={key:request.key,bytes:b}
  const paint=()=>{
   const orig=$('orig')
   if(!device||orig._pixels!==a||orig._hdr!==!!d.hdr||orig.dataset.mode!==outputMode)paintFrame('orig',a,v.w,v.h,!!d.hdr)
-  paintFrame('out',b,v.w,v.h,!!d.hdr&&overlay===-1)
+  paintFrame('out',b,v.w,v.h,!!d.hdr&&overlay===-1,request?.values)
  }
  try{paint()}catch(e){
   if(!device)throw e
   driverError=String(e);device=null;outputMode='fallback';extended=false;paint();describeScreen()
  }
 }
-function paintFrame(name,pixels,width,height,hdr){
+function paintFrame(name,pixels,width,height,hdr,tone=null){
  let c=$(name)
  if(c.dataset.mode!==outputMode){
   const n=document.createElement('canvas');n.id=name;n.style.cssText=c.style.cssText;n.dataset.mode=outputMode;c.replaceWith(n);c=n
@@ -190,7 +238,7 @@ function paintFrame(name,pixels,width,height,hdr){
   if(!c._setup){configure(ctx,extended);c._setup=true}
   c._pixels=pixels;c._hdr=hdr
   const ev=hdr?inspectExposure:0
-  dispatch(ctx,width,height,pixels,hdr&&(extended||ev!==0),null,ev,gamutWarning&&overlay===-1)
+  dispatch(ctx,width,height,pixels,hdr&&(extended||ev!==0),null,ev,gamutWarning&&overlay===-1,tone)
  }else{
   c._pixels=pixels;c._hdr=hdr
   const ctx=c.getContext('2d',{colorSpace:'display-p3'}),dest=new ImageData(width,height,{colorSpace:'display-p3'})
@@ -213,7 +261,7 @@ function redrawSurface(){
  if(!device)return
  for(const key of ['orig','out','tileB','tileA']){
   const c=$(key)
-  if(c._pixels&&(key.length<5||!$('pixel').hidden))paintFrame(key,c._pixels,c.width,c.height,c._hdr)
+  if(c._pixels&&(key.length<5||!$('pixel').hidden))paintFrame(key,c._pixels,c.width,c.height,c._hdr,key==='out'&&rawToneFrame?.bytes===c._pixels?toneParams(d):null)
  }
  draw()
 }
