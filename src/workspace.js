@@ -2,6 +2,7 @@ const motionFactor=()=>Number($('motionSpeed').value)||1
 let settingsPage='general'
 function preferencesPage(page){
  settingsPage=page
+ if(page==='storage')send({op:'vaultStatus'})
  for(const button of document.querySelectorAll('.prefNav button')){
   const on=button.dataset.section===page
   button.classList.toggle('on',on);button.setAttribute('aria-pressed',String(on))

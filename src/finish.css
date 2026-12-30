@@ -126,3 +126,7 @@ body.exposing #strip .tile.exposingFrame{box-shadow:0 0 0 1.5px var(--paper);bor
 body:not(.still) #folioScene .orbitCore svg path{animation:markDone .42s .91s cubic-bezier(.15,.83,.2,1) backwards}
 @keyframes markDone{from{stroke-dashoffset:44}to{stroke-dashoffset:0}}
 @media(prefers-reduced-motion:reduce){#folioScene .orbitCore svg path{animation:none!important}}
+
+#vaultBar{width:100%;height:4px;accent-color:var(--paper)}#vaultGroup .row{padding:5px 9px}#vaultPath{flex:1;min-width:0}#vaultCap{width:74px}#vaultGroup small{font-size:11px}
+
+#vaultBar{appearance:none;display:block;margin:7px 0 1px;border-radius:4px;overflow:hidden}#vaultBar::-webkit-progress-bar{background:#121213}#vaultBar::-webkit-progress-value{background:#e8c086;border-radius:4px;transition:width .42s var(--settle)}

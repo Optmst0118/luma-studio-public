@@ -13,12 +13,13 @@ function describeScreen(){
  txt('dstatus',!hdrWanted?'已手动选择 SDR 映射':extended?'支持亮度超过 SDR 白点的实时预览。':!win?.capable?'当前连接没有向 Windows 报告 HDR 能力。可继续编辑并导出 HDR 文件。':!win.enabled?'请在 Windows 显示设置中启用 HDR。':'当前窗口未获得 HDR 输出，已使用 SDR 映射。')
  $('hdrDisplay').checked=hdrWanted
 }
+let graphicsGate=Promise.resolve()
 async function initGraphics(){
  try{
   const adapter=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'})
   if(!adapter)throw Error('WebGPU unavailable')
-  device=await adapter.requestDevice()
-  const shader=device.createShaderModule({code:`
+  const gpu=await adapter.requestDevice()
+  const shader=gpu.createShaderModule({code:`
   @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
    let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
    return vec4f(p[i],0,1);
@@ -47,8 +48,8 @@ async function initGraphics(){
    let outColor=select(1.055*pow(value,vec3f(1.0/2.4))-0.055,12.92*value,value<=vec3f(0.0031308));
    return vec4f(outColor,1);
   }`})
-  pipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba16float'}]}})
-  primeLiveGPU(device)
+  pipeline=await gpu.createRenderPipelineAsync({layout:'auto',vertex:{module:shader,entryPoint:'vs'},fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba16float'}]}})
+  device=gpu;primeLiveGPU(gpu)
   device.lost.then(()=>{driverError='GPU reset';device=null;refreshSurface()})
   const sample=document.createElement('canvas');sample.width=sample.height=1
   const ctx=sample.getContext('webgpu')
@@ -124,7 +125,10 @@ if(bridgeEnabled)window.chrome.webview.addEventListener('sharedbufferreceived',e
  const buf=event.getBuffer(),v=event.additionalData?.preview
  if(v){
   try{
-   if(buf.byteLength===v.w*v.h*8)v.payload=new Uint16Array(buf)
+   if(buf.byteLength===v.w*v.h*8){
+    if(v.diskHit&&v.same)v.diskPixels=new Uint16Array(buf).slice()
+    else if(!v.same)v.payload=new Uint16Array(buf)
+   }
    receive(v)
   }finally{if(!v.claimed)window.chrome.webview.releaseBuffer(buf)}
   return
@@ -254,7 +258,7 @@ function paintFrame(name,pixels,width,height,hdr,tone=null){
 function initScreen(){
  dynamicRange.onchange=()=>{send({op:'display'});refreshSurface()}
  setInterval(()=>send({op:'display'}),4000)
- initGraphics()
+ graphicsGate=initGraphics()
 }
 function updateScope(){
  if(!$('lightPeak'))return

@@ -64,25 +64,10 @@ function installProbes(a){
   return
  }
  if(panel!==0)return
- const fx=d.emulsion||{}
- const area=el('section','<div class="row"><b>胶片质感</b></div><div class="printModes">'+
- [['all','失真','sparkles'],['soft','柔焦','blend']].map(([key,title,icon])=>'<button class="'+(fx[key]?'on':'')+'" aria-pressed="'+!!fx[key]+'" onclick="toggleEmulsion(&quot;'+key+'&quot;)">'+ic(icon)+title+'</button>').join('')+probeButton('wash','涂显影液','paintbrush')+'</div>')
- area.className='emulsionBox'
- restoreButton(area.firstChild,'胶片质感',()=>{clearProbe();resetBlock('胶片质感',['emulsion']);showPanel()})
- a.querySelector('.quickTone').after(area)
  const group=a.querySelectorAll('details')
  group[1]?.querySelector('summary')?.insertAdjacentHTML('afterend',probeButton('white','指定白平衡'))
  group[3]?.querySelector('summary')?.insertAdjacentHTML('afterend',probeButton('hue','画面取色'))
  a.querySelector('.wheels')?.insertAdjacentHTML('afterend',probeButton('grade','采样至当前色轮'))
-}
-function newEmulsion(){
- return {seed:Math.floor(Math.random()*2147483647),strokes:[],...d.emulsion}
-}
-function toggleEmulsion(key){
- const fx=newEmulsion();fx[key]=!fx[key]
- clearProbe()
- if(!fx.all&&!fx.soft&&!fx.strokes.length)return resetBlock('胶片质感',['emulsion'])
- update(key==='soft'?'拍立得柔焦':'胶片失真',{emulsion:fx})
 }
 function sampledRGB(e,raw=false){
  const r=getBox(img),orig=$('orig'),buf=sampleBuffer
@@ -105,13 +90,6 @@ function probeStart(e){
  if(!probe||e.altKey||!e.target.closest('#photo'))return false
  const mode=probe
  if(overlay!==-1||aiMode){toast('请先返回完整预览');return true}
- if(mode==='wash'){
-  const r=getBox(img),fx=newEmulsion()
-  prepareInk(r)
-  probeDrag={mode,old:copy(d),pts:[],r}
-  fx.strokes=[...fx.strokes,{pts:probeDrag.pts,r:9,soft:96,flow:.86,v:1}]
-  d={...d,emulsion:fx};probeMove(e);return true
- }
  const rgb=sampledRGB(e,mode==='white')
  if(!rgb){toast('请等待预览完成');return true}
  const [r,g,b]=rgb,peak=Math.max(...rgb),delta=peak-Math.min(...rgb)

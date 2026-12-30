@@ -129,7 +129,10 @@ impl FrameBridge {
             src=Some(file);
             len
         };
-        let count = length.checked_sub(offset)?.min(MAX);
+        // An already-developed disk hit is one immutable display surface.
+        // Post it atomically, retaining 8 MiB slices for other transfers.
+        let cap = if id==0 && part==0 && q["push"]["diskHit"]==true && q["push"]["same"]==true {64*1024*1024} else {MAX};
+        let count = length.checked_sub(offset)?.min(cap);
         if count == 0 { return None; }
         let info = if let Some(frame)=q.get("push") {
             HSTRING::from(json!({"preview":frame}).to_string())
@@ -167,7 +170,7 @@ fn main() {
         .with_min_inner_size(LogicalSize::new(1020., 670.))
         .build(&ev)
         .unwrap();
-    let mut child = Command::new(r"D:\chaiNNer-Photo\runtime\Scripts\python.exe")
+    let mut child = Command::new(std::env::var_os("LUMA_PYTHON").unwrap_or_else(|| { let local = r"D:\chaiNNer-Photo\runtime\Scripts\python.exe"; if std::path::Path::new(local).is_file() { local.into() } else { "python.exe".into() } }))
         .args(["-X", "utf8", "-u", "studio.py"])
         .args(std::env::args_os().skip(1))
         .creation_flags(0x08000000)
@@ -235,10 +238,10 @@ fn main() {
      return
  }
  let post=move|v:Value|{if inp.send(v).is_err(){let _=qq.send_event(json!({"error":"无法连接处理引擎"}));}};
- if matches!(op.as_str(),"folder"|"files"|"destination"|"reference"|"pickRollFiles"|"pickRollFolder"|"pickCube"){
+ if matches!(op.as_str(),"folder"|"files"|"vaultFolder"|"destination"|"reference"|"pickRollFiles"|"pickRollFolder"|"pickCube"){
  thread::spawn(move||{
  let d=rfd::FileDialog::new();
- let files=if op=="folder"||op=="destination"||op=="pickRollFolder"{d.pick_folder().map(|p|vec![p])}else if op=="pickCube"{
+ let files=if op=="folder"||op=="vaultFolder"||op=="destination"||op=="pickRollFolder"{d.pick_folder().map(|p|vec![p])}else if op=="pickCube"{
  d.add_filter("3D LUT · sRGB",&["cube"]).pick_files()
  }else{
  let d=d.add_filter("照片",&["jpg","jpeg","heic","heif","tif","tiff","png","webp","avif","arw","dng","nef","cr2","cr3","raf","orf","rw2","pef","srw","bmp","jxl","jfif","jpe","nrw","crw","srf","sr2","rwl","3fr","fff","iiq","mos","mrw","x3f","erf","kdc","dcr","mef"]);
@@ -284,8 +287,10 @@ fn main() {
             Event::UserEvent(v) => {
                 // A fast preview fits a single mapping. Deliver pixels and
                 // ticket together, bypassing a script round trip per movement.
-                if v["fast"] == true && v["render"].is_number() &&
-                   v["after"].as_str().and_then(ram_size).is_some_and(|s| s<=8*1024*1024) {
+                let disk = v["diskHit"]==true && v["same"]==true;
+                let max_size = if disk {64*1024*1024} else {8*1024*1024};
+                if (disk || v["fast"]==true) && v["render"].is_number() &&
+                   v["after"].as_str().and_then(ram_size).is_some_and(|s| s<=max_size) {
                     if let Some(b)=bridge.as_ref() {
                         let push=json!({"file":v["after"],"part":0,"push":v});
                         if b.post(&cache,&push,0).is_some(){ return; }

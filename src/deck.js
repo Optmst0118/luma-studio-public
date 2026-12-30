@@ -27,6 +27,7 @@ function wingFor(key){
  return [...host.querySelectorAll('.fanCard')].find(n=>!n.hidden&&n.dataset.key===key)
 }
 function deckSheet(f,ratio){
+ if(barePrint&&!contactMode){const W=ratio*100,H=100;return {W,H,left:0,top:0,iw:W,ih:H,cw:W,ch:H,x:50,y:50,win:null}}
  const paper=+$('paper').value,win=catalog[paper].window
  const landscape=!win&&($('direction').value==='auto'?ratio>1:$('direction').value==='wide')
  const [W,H]=landscape?[...papers[paper]].reverse():papers[paper],m=win?0:+$('edge').value
@@ -36,7 +37,7 @@ function deckSheet(f,ratio){
  return {W,H,left:(W-iw)/2,top:win?5:m,iw,ih,cw,ch,x,y,win,paper}
 }
 function paintDeck(n,f,src,sheet,changing,limit){
- const key=JSON.stringify([f.id,f._proof,sheet,limit])
+ const key=JSON.stringify([f.id,f._proof,sheet,limit,room,f.d.printFX])
  if(key===n._paint&&src===n._raw)return
  const prev=n.firstElementChild
  n._paint=key;n._raw=src
@@ -51,6 +52,7 @@ function paintDeck(n,f,src,sheet,changing,limit){
   ctx.scale(k,k);ctx.beginPath();ctx.rect(left,top,iw,ih);ctx.clip()
   ctx.drawImage(src,left+(iw-cw)*(cw>iw?x/100:.5),top+(ih-ch)*(ch>ih?y/100:.5),cw,ch)
  }else ctx.drawImage(src,0,0,c.width,c.height)
+ if(room==='print'||room==='output')dressPrint(ctx,f.d.printFX,sheet?visibleImageRect(sheet):[0,0,c.width,c.height])
  n._source=c;n.replaceChildren(c)
  if(changing&&prev&&!reduced()&&Math.abs(aspect(prev)-aspect(c))<.005){
   n.append(prev)

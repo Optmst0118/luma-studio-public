@@ -1,4 +1,4 @@
-const $=s=>document.getElementById(s), txt=(i,t)=>$(i).textContent=t, send=o=>window.ipc.postMessage(JSON.stringify((o.op==='rolls'||o.op==='rollTransfer')?{...o,pairs:$('pairRaw').checked}:o)), esc=t=>String(t??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), ic=n=>icons[n]||'', copy=o=>JSON.parse(JSON.stringify(o))
+const $=s=>document.getElementById(s), txt=(i,t)=>$(i).textContent=t, send=o=>window.ipc.postMessage(JSON.stringify(o.d?.printFX&&['preview','material','colorPass'].includes(o.op)?{...o,d:withoutFinish(o.d)}:(o.op==='rolls'||o.op==='rollTransfer')?{...o,pairs:$('pairRaw').checked}:o)), esc=t=>String(t??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), ic=n=>icons[n]||'', copy=o=>JSON.parse(JSON.stringify(o))
 const tools=[['基础','sliders-horizontal'],['风格','palette'],['AI','sparkles'],['构图','crop'],['流程','list-checks'],['HDR/RAW','sun'],['蒙版','blend'],['曲线','spline'],['调色板','palette']]
 const models=[
  ['真实降噪','Restormer','1×','暗部色斑、颗粒。较高强度会抹平细密树叶。'],
@@ -7,12 +7,11 @@ const models=[
  ['纹理增强','Real-ESRGAN','2×','强化树木、建筑和岩石。手机照片建议从 35% 开始。'],
  ['高倍放大','HAT-L','4×','适合干净的小图。高反差边缘可能出现格纹。'],
  ['生成式重建','ScaleResfusion 4B','生成','会生成新的纹理。先看真实局部，冷启动可能超过一分钟。']]
-const groups=[['光线',[['ev','曝光',-3,3,.05],['contrast','对比度'],['high','高光'],['shadow','阴影'],['mid','中间调'],['white','白色色阶'],['black','黑色色阶']]],['色彩',[['warm','色温'],['tint','色调'],['vib','自然饱和'],['sat','饱和度']]],['质感',[['clarity','清晰度'],['noise','平滑',0],['haze','去雾']]],['颜色混合器',[]],['效果',[['vignette','暗角'],['grain','颗粒',0],['fade','褪色',0]]]]
+const groups=[['光线',[['ev','曝光',-3,3,.05],['contrast','对比度'],['high','高光'],['shadow','阴影'],['mid','中间调'],['white','白色色阶'],['black','黑色色阶']]],['色彩',[['warm','色温'],['tint','色调'],['vib','自然饱和'],['sat','饱和度']]],['质感',[['clarity','清晰度'],['noise','平滑',0],['haze','去雾']]],['颜色混合器',[]]]
 groups[2][1].splice(1,0,['texture','纹理'],['chromaNoise','色彩降噪',0])
-groups[4][1].push(['glow','高光柔晕',0],['vCenter','暗角中点',0,100,1,50],['vFeather','暗角羽化',0,100,1,50])
 groups.push(['三向色彩分级',[['shHue','暗部色相',0,360,1,215],['shChroma','暗部浓度',0],['mdHue','中调色相',0,360,1,35],['mdChroma','中调浓度',0],['hiHue','高光色相',0,360,1,48],['hiChroma','高光浓度',0],['colorBalance','分区平衡']]])
 groups.push(['锐化细节',[['sharp','锐化',0],['sharpRadius','锐化半径',.3,3,.01,.96],['sharpMask','边缘遮蔽',0]]])
-const presets=[['原色',{}],['自然相机',{contrast:9,high:-24,shadow:14,sharp:10,vib:9,warm:3,haze:5}],['柔和负片',{film:4,amount:43,contrast:6,high:-18,shadow:12,fade:11,grain:9}],['海岸',{film:1,amount:27,warm:-4,blue:14,green:-12,haze:9,high:-23}],['日落',{warm:21,orange:12,shadow:12,black:-10,high:-18,film:3,amount:29}],['银盐黑白',{sat:-100,contrast:25,black:-15,high:-20,grain:14}]]
+const presets=[['原色',{}],['自然相机',{contrast:9,high:-24,shadow:14,sharp:10,vib:9,warm:3,haze:5}],['柔和负片',{film:4,amount:43,contrast:6,high:-18,shadow:12}],['海岸',{film:1,amount:27,warm:-4,blue:14,green:-12,haze:9,high:-23}],['日落',{warm:21,orange:12,shadow:12,black:-10,high:-18,film:3,amount:29}],['银盐黑白',{sat:-100,contrast:25,black:-15,high:-20}]]
 let files=[],id='',d={},checked=new Set(),films=[],panel=0,clip=null,busy=false,job='',stage='',dest='',ticket=0,seq=0,aiMode=false,split=false,isBack=false,drag,skip=false,resetView=true,latest,saveTimer,qualityTimer,tipTimer,edits={},patchKey='',queued=null,cacheState='',count=0,failed=0
 let w=1,h=1,z=1,dx=0,dy=0,divider=.5,peek=false,editStart,frame,renderPending=false
 const active=()=>recordsById.get(id)||files.find(f=>f.id===id), current=()=>({id,d:copy(d)}), img=$('photo'),canvas=$('stage')
@@ -111,6 +110,9 @@ function openFile(f){if(padGesture)endPad();if(probeDrag)finishProbe();clearProb
  if(room==='edit'){showPanel();updateArrival(f)}
  else{panelStale=true;actions()}
  stageChange();stars();clearTimeout(rollRenderTimer)
+ if(vaultState)$('vaultBuild').disabled=!vaultState.enabled
+ if(room==='edit')warmSurfaces()
+ if(room==='output')$('outputFinish').hidden=true
  if(overview&&room==='roll')return
  if(room==='roll'){updateRoll();rollRenderTimer=setTimeout(()=>render(),85)}else render()
 }
@@ -301,9 +303,9 @@ function exportBox(paper=room==='print'){
  if(!id)return toast('请先导入照片');if(busy)return toast('当前任务尚未完成')
  const total=exportRoll().length
  $('range').innerHTML=(checked.size?'<option value=checked>已选 · '+checked.size+' 张</option>':'')+'<option value=one>当前照片</option><option value=roll>当前整卷 · '+total+' 张</option>'+(total<sequence.length?'<option value=all>整个胶片栏 · '+sequence.length+' 张</option>':'')
- printMode=paper===true&&(printSource===id||room==='print'&&refreshProof)&&!isBack
+ printMode=paper===true&&!barePrint&&(printSource===id||room==='print'&&refreshProof)&&!isBack
  $('withPaper').hidden=!printMode;$('printCheck').checked=printMode
- $('range').disabled=false;if(printMode)$('range').value=contactMode?(checked.size?'checked':'roll'):printBatch()?'checked':'one'
+ $('range').disabled=false;if(barePrint&&room==='print')$('range').value=printBatch()?'checked':'one';if(printMode)$('range').value=contactMode?(checked.size?'checked':'roll'):printBatch()?'checked':'one'
  goRoom('output');document.body.classList.toggle('printing',printMode)
  $('fmt').disabled=false;$('limit').disabled=false
  if(isBack){$('range').innerHTML='<option value=one>回传 RapidRAW 副本</option>';$('fmt').value='tif';$('fmt').disabled=true;$('limit').value='0';$('limit').disabled=true;$('dest').hidden=true}
@@ -435,6 +437,8 @@ function startExport(committed=false,confirmed=false){
  $('submit').disabled=true
 }
 function receive(v){
+ if(v.finishSerial){proofComplete(v);return}
+ if(v.vault){showVault(v.vault);return}
  if(v.material){installMaterial(v);return}
  if(v.verified){verifiedPreview(v);return}
  if(v.arrival){receiveArrival(v);return}
@@ -466,6 +470,7 @@ function receive(v){
  if(v.dest){dest=v.dest;if($('cloudReview').open)txt('cloudSavePath',dest);txt('prefDestination',dest);txt('pagePath',dest);txt('destlabel',dest);txt('destination',dest);$('destlabel').title=dest}
  if(v.select&&!v.items){openFile(mainFrame(files.find(f=>f.id===v.select)));library(false)}
  if(v.items){
+ send({op:'vaultStatus'})
  const direct=!!coil&&albumLanding?.coil===coil&&albumPath(v.origin||v.folder)===albumPath(coil.r.path)
  if(coil&&!direct)dissolveCoil()
  if(!direct)coilBookmark=null
@@ -499,7 +504,12 @@ function receive(v){
  if(v.render&&v.render>lastDirectTicket&&v.id===id&&(!cropIntent||v.render>cropIntent.baseline)&&(ticket===v.render||v.fast&&v.render>seq&&v.render>lastFinalTicket)){
  let t=v.render
  const recalled=v.recalled;delete v.recalled
- if(recalled){sourceFrame=Promise.resolve(recalled.a);sourceVersion=v.version}
+ if(v.diskPixels){
+  baseTransfer?.abort();sourceVersion=v.version
+  sourceFrame=Promise.resolve(v.diskPixels);delete v.diskPixels
+  if(v.budget)ramBudget=v.budget
+ }
+ else if(recalled){sourceFrame=Promise.resolve(recalled.a);sourceVersion=v.version}
  else if(sourceVersion!==v.version||!sourceFrame){
   baseTransfer?.abort();baseTransfer=new AbortController()
   sourceVersion=v.version
@@ -516,7 +526,7 @@ function receive(v){
  if(!v.fast)previewTransfer?.abort();previewTransfer=new AbortController()
    const mapped=v.payload
    if(mapped){delete v.payload;v.claimed=true}
-   Promise.all([sourceFrame,v.same?sourceFrame:recalled?.b||mapped||readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal)]).then(([a,b])=>{
+   Promise.all([sourceFrame,v.same?sourceFrame:recalled?.b||mapped||readFrame(v.after+'?v='+t,v.w,v.h,previewTransfer.signal),graphicsGate]).then(([a,b])=>{
  if(v.gpuTone&&(!toneRequests.has(t)||!device))return;if(t<=seq||t<=lastDirectTicket||v.id!==id||cropIntent&&t<=cropIntent.baseline||t!==ticket&&(!v.fast||t<=lastFinalTicket))return;seq=t;if(!painting&&!probeDrag&&t===ticket)$('ink').width=1
  if(!v.fast&&!recalled&&t===ticket&&active().linearRaw&&!styleDraft&&!v.whole&&!aiMode&&overlay===-1&&!(d.model>=0))bankView(active(),signatureFor(active()),a,mapped?b.slice():b,v)
  paintPair(a,b,v)
@@ -570,5 +580,5 @@ function receive(v){
  if(v.done){txt('flash','');busy=false;if(room==='output')summary();updateAI();$('stop').hidden=$('track').hidden=true;if($('netForm'))drawOnline($('netForm'),false);txt('message',v.cancelled?'已取消':job==='export'?'已导出 '+count+' 张'+(failed?' · '+failed+' 张失败':''):'就绪');job=''
  if(queued){let a=queued;queued=null;if(a.id===id&&panel===2)testPatch()}}
 }
-$('exportBtn').disabled=true;txt('message','启动本地引擎…');restorePreferences();initAppMenus();showPanel();send({op:'init'});setupHistogram();setupLabTools();workflowReady();initScreen();setInterval(progressLabel,500)
+$('exportBtn').disabled=true;txt('message','启动本地引擎…');restorePreferences();initAppMenus();showPanel();send({op:'init',limit:previewLimit()});setupHistogram();setupLabTools();workflowReady();initScreen();setInterval(progressLabel,500)
 initMeter()

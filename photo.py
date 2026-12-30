@@ -340,15 +340,29 @@ def tone_curve(a,d):
   lut=(evaluate(y,curves.get(k)).clip(0,1)*65535+.5).astype('uint16')
   a[:,:,i]=lut[a[:,:,i]]
  return a
-def process(a,d,fast=False,patch=None):
- a=a.copy(order='C')
+def process(a,d,fast=False,patch=None,stage=None):
  roll=d.get('rollLook')
  if roll:
   params=roll.get('params',{})
   d={**d,**{k:d.get(k,0)+params[k]*roll.get('mix',100)/100 for k in ('sharp','grain','clarity','noise','vignette') if k in params}}
- if roll or any(k.startswith('hsl') and v for k,v in d.items()) or any(d.get(k) for k in 'shChroma mdChroma hiChroma ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match film'.split()):
-  a=apply(a,make(d,25 if fast else 49))
- a=tone_curve(a,d)
+ # A stage belongs to exactly one calibrated sensor, size and crop.
+ # Separate immutable colour/curve inputs so moving a detail slider does
+ # not build or apply another LUT. No snapshots during full-size export.
+ cache=stage is not None and not patch and a.nbytes<=44000000
+ if cache:
+  lut_key=json.dumps({k:v for k,v in d.items() if k in COLOR_KEYS or k.startswith('hsl')},sort_keys=True)
+  curve_key=(lut_key,d.get('curves'))
+ if cache and stage.get('curve_key')==curve_key:
+  a=stage['curved'].copy()
+ else:
+  if cache and stage.get('lut_key')==lut_key:a=stage['colored'].copy()
+  else:
+   a=a.copy(order='C')
+   if roll or any(k.startswith('hsl') and v for k,v in d.items()) or any(d.get(k) for k in 'shChroma mdChroma hiChroma ev warm tint sat contrast vib high shadow mid white black haze fade green orange blue match film'.split()):
+    a=apply(a,make(d,25 if fast else 49))
+   if cache:stage.update(lut_key=lut_key,colored=a.copy())
+  a=tone_curve(a,d)
+  if cache:stage.update(curve_key=curve_key,curved=a.copy() if d.get('curves') else stage['colored'])
  h,w=a.shape[:2]
  if d.get('chromaNoise'):
   smooth=cv2.GaussianBlur(a,(0,0),1.85)

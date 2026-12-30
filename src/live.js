@@ -3,7 +3,7 @@
 let proofSerialNo=0,proofPlan=0,proofPlanKey='',cropAsset=null,cropRAF=0,cropIntent=null
 const surfaceJobs=new Map(),developedFrames=new Map(),surfaceErrors=new Map()
 const fullGeometry=opts=>({...opts,crop:0,cx:0,cy:0,ratio:0})
-const signatureFor=(f,params=f.d)=>f.id+'|'+JSON.stringify(params)
+const signatureFor=(f,params=f.d)=>f.id+'|'+JSON.stringify(withoutFinish(params))
 let hoverFrame='',hoverTimer=0
 function anticipateFrame(button,c=null){
  const key=button?.dataset.key||button?.dataset.id||''
@@ -90,12 +90,13 @@ async function receiveArrival(v){
 }
 function warmSurfaces(){
  if(proofPlan)return
- proofPlan=requestAnimationFrame(()=>{
+ proofPlan=1
+ queueMicrotask(()=>{
   proofPlan=0
   const editing=room==='edit',paper=room==='print'||room==='output'
   const center=active(),requested=new Map(),add=(f,limit,fullFrame=false,baked=false)=>{
    if(!f||baked&&bankHit(f))return
-   const params=fullFrame?fullGeometry(f.d):f.d,key=signatureFor(f,params)+(fullFrame?'|full':'')
+   const params=withoutFinish(fullFrame?fullGeometry(f.d):f.d),key=signatureFor(f,params)+(fullFrame?'|full':'')
    const stored=fullFrame?cropAsset:developedFrames.get(f.id)
    if(!baked&&stored?.key===key&&stored.limit>=limit)return
    if((surfaceErrors.get(key)||0)>performance.now())return
@@ -180,7 +181,7 @@ async function receiveSurface(v){
  }catch(err){
   if(job&&err?.name!=='AbortError'){
    if(surfaceErrors.size>20)surfaceErrors.clear()
-   surfaceErrors.set(job.key,performance.now()+12000)
+   surfaceErrors.set(job.key,performance.now()+(v.failed==="busy"?700:12000))
   }
  }finally{
   surfaceJobs.delete(v.surface)

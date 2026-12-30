@@ -193,18 +193,28 @@ def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None,stage=None):
  needs_luma=any(m.get('type') in ('shade','light','color','brush') or m.get('protect') for m in layers)
  reusable=stage is not None and layers and view==-1 and patch is None and not needs_luma and not any(m.get('boost') for m in layers) and a.nbytes<=44000000
  start=0
+ # Heavy/painted masks and gain corrections still have a common pre-HDR
+ # surface. A change to display strength or SDR shoulder can reuse it.
+ complex_cache=stage is not None and layers and not reusable and view==-1 and patch is None and a.nbytes<=44000000
+ prior=stage.get('local_snapshot') if complex_cache else None
+ cached_local=prior is not None and prior[0]==layers and prior[1]==bool(d.get('hdr'))
  if reusable:
   previous=stage.get('layers',())
   for i,params,buf in reversed(previous):
    if layers[:i]==params:
     a[:]=buf;start=i;break
   snapshots=[entry for entry in previous if entry[0]<=start]
- if not start and palette.options(d)[0]:palette.apply_styles(a,d,aux,patch)
+ if not start and not cached_local and palette.options(d)[0]:
+  if stage is not None and 'palette_frame' in stage:a[:]=stage['palette_frame']
+  else:
+   palette.apply_styles(a,d,aux,patch)
+   if stage is not None and a.nbytes<=44000000:stage['palette_frame']=a.copy()
  if not layers and not d.get('hdr') and not hdr:return a,None
  h,w=a.shape[:2]
- y=luminance(a).astype('float32')/65535 if needs_luma else np.broadcast_to(np.float32(0),(h,w))
+ y=luminance(a).astype('float32')/65535 if needs_luma and not cached_local else np.broadcast_to(np.float32(0),(h,w))
  overlay=None;adjust=None
- if layers:
+ if cached_local:a[:]=prior[2];adjust=prior[3]
+ elif layers:
   for i,m in enumerate(layers):
    if i<start or m.get('disabled'):continue
    z=mask(m,y,aux,d,patch,a)
@@ -235,6 +245,7 @@ def finish(a,d,aux,view=-1,patch=None,hdr=False,preview=None,stage=None):
    if reusable and i>=len(layers)-2:
     snapshots.append((i+1,layers[:i+1],a.copy()))
   if reusable:stage['layers']=snapshots[-2:]
+  if complex_cache:stage['local_snapshot']=(layers,bool(d.get('hdr')),a.copy(),adjust)
  gain=None
  if d.get('hdr') or hdr:
   peak=float(aux.get('headroom',1))

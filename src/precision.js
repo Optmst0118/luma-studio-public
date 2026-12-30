@@ -1,4 +1,4 @@
-// The full-size negative is already resident in orig. The second pass sees
+// The full-size negative is already resident in orig. The local pass sees
 // the first local adjustment before reconstructing the two skin frequencies.
 let material=null,materialRequest=null,materialPipes=null,materialError=''
 function materialPlan(prime=false){
@@ -11,7 +11,7 @@ function materialPlan(prime=false){
  if(layers.length>2||layers.some(m=>!['person','face','autoSky','radial','gradient'].includes(m.type)||['mid','high','shadow','clarity','sharp','noise','touches','protect','boost'].some(k=>m[k])))return
  const first=layers.length===2?layers[0]:null,last=layers.at(-1)
  if((first?.skinLow||first?.skinHigh)&&(last?.skinLow||last?.skinHigh))return
- const {ev,warm,tint,high,rawRecovery,compress,strength,fill,hdr,headroom,masks,rating,...fixed}=d
+ const {ev,warm,tint,high,rawRecovery,compress,strength,fill,hdr,headroom,masks,rating,printFX,...fixed}=d
  const mix=!!fixed.film&&!Object.keys(fixed).some(k=>fixed[k]&&(['sat','contrast','vib','shadow','mid','white','black','haze','fade','green','orange','blue','match','rollLook','shChroma','mdChroma','hiChroma'].includes(k)||k.startsWith('hsl')))
  if(mix){if(d.amount<0||d.amount>100)return;delete fixed.amount}
  const planes=[first,last].map(m=>{
@@ -24,7 +24,7 @@ function materialPlan(prime=false){
 function freeMaterial(){
  materialRequest=null
  if(!material)return
- material.detail?.tex.destroy();material.detail?.buffer.destroy()
+ material.detail?.tex.destroy();material.detail?.second.destroy();material.detail?.buffer.destroy()
  for(const item of material.resources)item.destroy()
  material=null
 }
@@ -52,6 +52,7 @@ struct Params{wb:vec4f,raw:vec4f,first:vec4f,second:vec4f,skin:vec4f,hdr:vec4f,r
 @group(0) @binding(4) var smp:sampler;
 @group(0) @binding(5) var<uniform> u:Params;
 @group(0) @binding(6) var graded:texture_2d<f32>;
+@group(0) @binding(7) var retouched:texture_2d<f32>;
 fn weightAt(p:vec2f)->vec2f{
  let uv=u.roi.xy+u.roi.zw*p;
  return textureSampleLevel(weights,smp,uv,0.).xy;
@@ -83,7 +84,9 @@ fn local(p:vec3f,z:f32,m:vec4f)->vec3f{
  if(u.skin.w>.5){return vec4f(lut,sourceGain);}
  return vec4f(local(lut,weightAt(p.xy).x,u.first),sourceGain);
 }
-@fragment fn finish(@builtin(position) p:vec4f)->@location(0) vec4f{
+// Two targets avoid an extra full-frame read on moving sliders.
+struct LocalResult { @location(0) pixels:vec4f, @location(1) display:vec4f }
+@fragment fn finish(@builtin(position) p:vec4f)->LocalResult{
  let s=textureLoad(graded,vec2i(p.xy),0);
  let z2=weightAt(p.xy);
  let z=select(z2.y,z2.x,u.skin.w>.5);
@@ -107,16 +110,25 @@ fn local(p:vec3f,z:f32,m:vec4f)->vec3f{
  }
  if(u.skin.w>.5){a=local(a,z2.x,u.first);}
  a=local(a,z2.y,u.second);
+ let base=vec4f(a,s.a);
+ return LocalResult(base,displayTone(base));
+}
+// Tone-only motion never repeats the LUT, selection, or retouch passes.
+@fragment fn tone(@builtin(position) p:vec4f)->@location(0) vec4f{
+ return displayTone(textureLoad(retouched,vec2i(p.xy),0));
+}
+fn displayTone(s:vec4f)->vec4f{
+ var a=s.rgb;
  let gain=clamp(s.a*u.hdr.x,0.,4.);
  let y=dot(a,luma);
  a=clamp(a*(1.+u.hdr.z*(1.-y)*(1.-y)*1.7+u.hdr.y*(.105*gain-.215*y*y*y)),vec3f(0.),vec3f(1.));
  let lin=select(pow((a+.055)/1.055,vec3f(2.4)),a/12.92,a<=vec3f(.04045))*exp2(gain*u.hdr.w);
  return vec4f(select(1.055*pow(lin,vec3f(1./2.4))-.055,12.92*lin,lin<=vec3f(.0031308)),1.);
 }`})
-   const pass=entryPoint=>gpu.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint,targets:[{format:'rgba16float'}]}})
-   materialPipes={gpu,pipes:Promise.all([pass('grade'),pass('finish')])}
+   const pass=entryPoint=>gpu.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint,targets:Array.from({length:entryPoint==='finish'?2:1},()=>({format:'rgba16float'}))}})
+   materialPipes={gpu,pipes:Promise.all([pass('grade'),pass('finish'),pass('tone')])}
   }
-  const [[base,local],bytes]=await Promise.all([materialPipes.pipes,readFrame(v.file+'?mat='+serial,1024,v.rows)])
+  const [[base,local,tone],bytes]=await Promise.all([materialPipes.pipes,readFrame(v.file+'?mat='+serial,1024,v.rows)])
   if(job!==materialRequest||job.key!==materialPlan(true)?.key||gpu!==device)return
   const tex=(size,format,data,components=4)=>{
    const t=gpu.createTexture({size,format,dimension:size.length===3?'3d':'2d',usage:GPUTextureUsage.TEXTURE_BINDING|(data?GPUTextureUsage.COPY_DST:GPUTextureUsage.RENDER_ATTACHMENT)})
@@ -126,20 +138,21 @@ fn local(p:vec3f,z:f32,m:vec4f)->vec3f{
   }
   const original=$('orig').getContext('webgpu')._frame
   const n=49**3*4,a=tex([49,49,49],'rgba16float',bytes.subarray(0,n)),b=tex([49,49,49],'rgba16float',bytes.subarray(n,2*n))
-  const z=tex([w,h],'rg16float',bytes.subarray(2*n),2),graded=tex([w,h],'rgba16float')
+  const z=tex([w,h],'rg16float',bytes.subarray(2*n),2),graded=tex([w,h],'rgba16float'),retouched=tex([w,h],'rgba16float')
   const sampler=gpu.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'mirror-repeat',addressModeV:'mirror-repeat'})
   const buffer=gpu.createBuffer({size:112,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
   resources.push(buffer)
-  const inputs=[original.createView(),a,b,z,sampler,{buffer},graded]
+  const inputs=[original.createView(),a,b,z,sampler,{buffer},graded,retouched]
   const group=(pipe,bindings)=>gpu.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:bindings.map(binding=>({binding,resource:inputs[binding]}))})
-  const passes=[[base,group(base,[0,1,2,3,4,5])],[local,group(local,[3,4,5,6])]]
+  const passes=[[base,group(base,[0,1,2,3,4,5])],[local,group(local,[3,4,5,6])],[tone,group(tone,[5,7])]]
   const attachDetail=src=>{
    const t=gpu.createTexture({size:[src.width,src.height],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT})
-   inputs[0]=src.createView();inputs[6]=t.createView()
+   const t2=gpu.createTexture({size:[src.width,src.height],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT})
+   inputs[0]=src.createView();inputs[6]=t.createView();inputs[7]=t2.createView()
    inputs[5]={buffer:gpu.createBuffer({size:112,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})}
-   return {tex:t,original:src,gpu,graded:inputs[6],buffer:inputs[5].buffer,passes:[[base,group(base,[0,1,2,3,4,5])],[local,group(local,[3,4,5,6])]]}
+   return {tex:t,second:t2,retouched:inputs[7],original:src,gpu,graded:inputs[6],buffer:inputs[5].buffer,passes:[[base,group(base,[0,1,2,3,4,5])],[local,group(local,[3,4,5,6])],[tone,group(tone,[5,7])]]}
   }
-  freeMaterial();material={key:job.key,gpu,original,graded,buffer,passes,resources,attachDetail}
+  freeMaterial();material={key:job.key,gpu,original,graded,retouched,buffer,passes,resources,attachDetail}
  }catch(e){
   materialError=String(e);for(const t of resources)t.destroy()
  }finally{
@@ -159,7 +172,7 @@ function precisionPass(tile=false){
    const src=$('tileB').getContext('webgpu')._frame
    if(!src)return false
    if(g.detail?.original!==src){
-    g.detail?.tex.destroy();g.detail?.buffer.destroy()
+    g.detail?.tex.destroy();g.detail?.second.destroy();g.detail?.buffer.destroy()
     g.detail=g.attachDetail(src)
    }
    g=g.detail
@@ -174,14 +187,19 @@ function precisionPass(tile=false){
    ...local(first),...local(last),
    (skin?.skinLow||0)*.01,(skin?.skinHigh||0)*.01,Math.min(60,Math.max(1.3,span*.0038)),early?1:0,
    d.hdr?(d.strength??100)*.01:0,d.hdr?v('compress'):0,d.hdr?v('fill'):0,extended&&d.hdr?1:0,rx,ry,rw/g.original.width,rh/g.original.height]))
-  const stamp=JSON.stringify([tile?tileKey:null,e,x,t,d.rawRecovery,d.high,d.amount,early,local(first)])
+  const stamp=JSON.stringify([tile?tileKey:null,rx,ry,rw,rh,e,x,t,d.rawRecovery,d.high,d.amount,early,local(first)])
+  const localStamp=JSON.stringify([stamp,local(last),skin?.skinLow,skin?.skinHigh,rx,ry,rw,rh,span])
   const encoder=device.createCommandEncoder()
-  for(const [i,[pipe,group]] of g.passes.entries()){
-   if(!i&&g.stamp===stamp)continue
-   const view=i?$(tile?'tileA':'out').getContext('webgpu').getCurrentTexture().createView():g.graded
-   const rp=encoder.beginRenderPass({colorAttachments:[{view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]})
+  const dest=$(tile?'tileA':'out').getContext('webgpu').getCurrentTexture().createView()
+  const drawPass=(index,...views)=>{
+   const [pipe,group]=g.passes[index]
+   const colorAttachments=views.map(view=>({view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}))
+   const rp=encoder.beginRenderPass({colorAttachments})
    rp.setPipeline(pipe);rp.setBindGroup(0,group);rp.draw(3);rp.end()
   }
-  device.queue.submit([encoder.finish()]);g.stamp=stamp;txt('perf','GPU · '+w+' × '+h);return true
+  if(g.stamp!==stamp)drawPass(0,g.graded)
+  if(g.localStamp!==localStamp)drawPass(1,g.retouched,dest)
+  else drawPass(2,dest)
+  device.queue.submit([encoder.finish()]);g.stamp=stamp;g.localStamp=localStamp;txt('perf','GPU · '+w+' × '+h);return true
  }catch(e){materialError=String(e);freeMaterial();return false}
 }

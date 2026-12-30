@@ -52,6 +52,13 @@ aside{display:flex;flex-direction:column;background:var(--panel);border-left:1px
 <h4>相机导入</h4><div class=paramGroup><div class=pathBlock><span id=importPath dir=ltr translate=no></span>
 <button class=sub data-icon=folder-open title="浏览胶卷" onclick="$('preferencesDialog').close();visitRoot()"></button></div>
 <label>合并 JPG 和 RAW<input id=pairPref type=checkbox></label></div>
+<h4>RAW 预览库</h4><div class=paramGroup id=vaultGroup>
+<label>导入后自动显影<input id=vaultEnable type=checkbox checked onchange="vaultPrefs({enabled:this.checked})"></label>
+<div class=pathBlock><span id=vaultPath class=cut translate=no dir=ltr></span><button class=sub data-icon=folder-open title="选择预览库位置 · 原目录缓存保留" onclick="pick('vaultFolder')"></button><button class=sub data-icon=rotate-ccw title="恢复默认位置" onclick="vaultPrefs({resetPath:true})"></button></div>
+<label>容量上限 · GiB<input type=number min=1 max=512 step=1 id=vaultCap value=16 onchange="this.value=Math.max(1,Math.min(512,Math.round(+this.value)));vaultPrefs({cap:+this.value})"></label>
+<progress id=vaultBar value=0 max=1></progress>
+<div class=row><small id=vaultStatus></small><span class=push></span><small id=vaultSize></small></div>
+<div class=row><button class=sub id=vaultBuild onclick="send({op:'vaultBuild',limit:previewLimit()})">预显影当前卷</button><button class=sub onclick="clearVault()">清除预览</button></div></div>
 <h4>保存到</h4><div class=paramGroup><div class=pathBlock><span id=prefDestination dir=ltr translate=no></span>
 <button class=sub data-icon=folder-open title="更改" onclick="pick('destination')"></button></div>
 <label>导出档位<select id=prefGrade><option value=0>兼容优先</option><option value=1>均衡</option><option value=2>画质优先</option><option value=3>专业</option></select></label>
@@ -81,8 +88,8 @@ aside{display:flex;flex-direction:column;background:var(--panel);border-left:1px
 <dialog id=textStudio><div class=row><h3>文字生图</h3><button data-icon=x onclick="$('textStudio').close()"></button></div><div id=textForm></div></dialog>
 <main>
 <div class=bar><b id=name class=cut></b><button id=photoLock hidden title="解锁照片" data-icon=lock onclick="toggleProtection()"></button><small id=dims></small><div class=push></div><small id=meta class=cut></small><div id=stars class=stars></div></div>
-<div id=stage><div hidden id=loading><span>正在载入原片…</span></div><div id=photo><img id=orig><img id=out><div id=pixel hidden style="position:absolute;pointer-events:none"><img id=tileB><img id=tileA></div><div id=cropLive hidden><div><canvas id=cropPlain></canvas><canvas id=cropGrade></canvas><canvas id=cropProxy hidden></canvas></div></div><canvas id=ink></canvas><div id=point hidden></div><div id=divider hidden><i data-icon=chevrons-left-right></i></div></div><div id=readout hidden></div><div id=flash></div><div id=left class=tag hidden>原图</div><div id=right class=tag hidden></div><div id=empty><div><div data-icon=images></div><h2>选一组照片开始编辑</h2><button class=primary onclick="openSources()">导入照片</button></div></div></div>
-<div class=tools><button data-icon=undo-2 id=undo onclick="historyMove(false)" title="撤销  Ctrl+Z"></button><button data-icon=redo-2 id=redo onclick="historyMove(true)" title="重做  Ctrl+Y"></button><div class=sep></div><button id=peek data-icon=eye title="按住显示原图 · 空格"></button><button class=mode data-icon=columns-2 id=compare onclick="toggle()">对比</button><div class=push></div><button id=backImage onclick="fullView()" hidden>返回全图</button><button data-icon=minus onclick="scaleBy(.8)"></button><button id=zoom onclick="scaleBy(1/actualZoom())" title="按原片像素查看 · 100%"></button><button data-icon=plus onclick="scaleBy(1.25)"></button><button data-icon=maximize onclick="fit()" title="恢复画面位置与缩放"></button><div class=push></div><small id=position></small><button data-icon=chevron-left onclick="step(-1)"></button><button data-icon=chevron-right onclick="step(1)"></button></div>
+<div id=stage><div hidden id=loading><span>正在载入原片…</span></div><div id=photo><img id=orig><img id=out><canvas hidden id=outputFinish></canvas><div id=pixel hidden style="position:absolute;pointer-events:none"><img id=tileB><img id=tileA></div><div id=cropLive hidden><div><canvas id=cropPlain></canvas><canvas id=cropGrade></canvas><canvas id=cropProxy hidden></canvas></div></div><canvas id=ink></canvas><div id=point hidden></div><div id=divider hidden><i data-icon=chevrons-left-right></i></div></div><div id=readout hidden></div><div id=flash></div><div id=left class=tag hidden>原图</div><div id=right class=tag hidden></div><div id=empty><div><div data-icon=images></div><h2>选一组照片开始编辑</h2><button class=primary onclick="openSources()">导入照片</button></div></div></div>
+<div class=tools><button data-icon=undo-2 id=undo onclick="historyMove(false)" title="撤销  Ctrl+Z"></button><button data-icon=redo-2 id=redo onclick="historyMove(true)" title="重做  Ctrl+Y"></button><div class=sep></div><button id=peek data-icon=eye title="按住显示原图 · 空格"></button><button class=mode data-icon=columns-2 id=compare onclick="toggle()">对比</button><div class=push></div><button id=flowDock hidden onclick="tab(4)" aria-label="单张流程"><span id=flowOrb></span><span id=flowCaption></span></button><div class=push></div><button id=backImage onclick="fullView()" hidden>返回全图</button><button data-icon=minus onclick="scaleBy(.8)"></button><button id=zoom onclick="scaleBy(1/actualZoom())" title="按原片像素查看 · 100%"></button><button data-icon=plus onclick="scaleBy(1.25)"></button><button data-icon=maximize onclick="fit()" title="恢复画面位置与缩放"></button><div class=push></div><small id=position></small><button data-icon=chevron-left onclick="step(-1)"></button><button data-icon=chevron-right onclick="step(1)"></button></div>
 <div id=transport><button type=button id=transportRoll onclick="library(true)" aria-label="返回选片"><span id=takeUp></span></button><div id=strip></div></div>
 <section id=gridview hidden><section id=sourceRail>
 <div class=row><strong>来源</strong><button data-icon=refresh-cw title="刷新设备" onclick="send({op:'sources'});send({op:'rolls'});if(browsePath)browse(browsePath)"></button></div>
@@ -177,7 +184,7 @@ aside{display:flex;flex-direction:column;background:var(--panel);border-left:1px
 <div class=proofArea><button class=paperPrev data-icon=chevron-left onclick="proofStep(-1)" aria-label="上一张照片"></button><canvas id=pageCanvas></canvas><button class=paperNext data-icon=chevron-right onclick="proofStep(1)" aria-label="下一张照片"></button><div id=paperSize></div></div>
 <section oninput="queuePaperInput(event)" onchange="finishPaperInput()">
 
-<div class="seg pageModes"><button id=singleMode class=on onclick="setSheet(false)">单张相纸</button><button id=sheetMode onclick="setSheet(true)">接触印样</button></div>
+<div class="seg pageModes"><button id=bareMode onclick="changeStockMode('bare')">无边框</button><button id=singleMode class=on onclick="changeStockMode('paper')">相纸</button><button id=sheetMode onclick="changeStockMode('sheet')">印样</button></div>
 <div id=sheetOptions hidden><label class=row>每页<select id=perPage onchange="sheetIndex=0"><option value=6>6 帧</option><option value=12>12 帧</option></select></label><div class=row><button data-icon=chevron-left onclick="sheetStep(-1)" title="上一页"></button><span id=sheetRange></span><button data-icon=chevron-right onclick="sheetStep(1)" title="下一页"></button></div></div>
 <input id=paper type=hidden value=0>
 <div class=stockName><b id=paperName></b><small id=paperCount></small></div>
@@ -197,6 +204,9 @@ aside{display:flex;flex-direction:column;background:var(--panel);border-left:1px
 </div>
 <label id=printGroup class=row hidden><input type=checkbox id=allPaper checked><i data-icon=copy></i><span id=groupLabel></span></label>
 <div id=labFilm></div><div class=row><button class=sub onclick="library(false);tab(1)">调整胶片色彩</button></div>
+<details id=printFinish open><summary>冲印质感<i id=fxDot hidden></i></summary>
+<div class=printModes><button id=print-all onclick="printSwitch('all')" data-icon=sparkles>失真</button><button id=print-soft onclick="printSwitch('soft')" data-icon=blend>柔焦</button><button id=printWash onclick="printSwitch('wash')" title="在照片上涂显影液" data-icon=paintbrush>涂抹</button><button id=washUndo onclick="printSwitch('undo')" title="撤销上一笔" data-icon=undo-2></button></div>
+<div id=finishMain></div><details id=finishFine><summary>放印与暗角细调</summary></details><button id=fxReset class=sub data-icon=rotate-ccw onclick="printSwitch('reset')">复位质感</button></details>
 <details id=printAdvanced><summary>高级设置</summary>
 <label class=row>方向<select id=direction><option value=auto>跟随照片</option><option value=wide>横向</option><option value=tall>纵向</option></select></label>
 <label hidden class=row>排版<select id=coverageMode><option value=fit>完整放入</option><option value=fill>裁切铺满</option></select></label>

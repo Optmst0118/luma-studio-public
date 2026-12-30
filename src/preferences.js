@@ -90,8 +90,8 @@ function writeDraft(f){
 function fileRecord(f,drafts=null){
  const draft=!isBack&&(!drafts||drafts.has(f.id))&&stored('draft.'+f.id)
  const initial=isNegative(f)&&!isBack&&f.d.hdr==null&&Object.keys(f.d).every(k=>k==='rating'||k==='rollLook')?{...f.d,hdr:true,compress:0,fill:0}:f.d
- const restore=draft&&[initial,f.d].some(v=>JSON.stringify(v)===JSON.stringify(draft.base))
- return {...f,applied:copy(initial),d:restore?draft.d:initial,undo:[],redo:[]}
+ const restore=draft&&[initial,f.d,importFinish(initial)].some(v=>JSON.stringify(v)===JSON.stringify(draft.base))
+ return {...f,applied:copy(importFinish(initial)),d:importFinish(restore?draft.d:initial),undo:[],redo:[]}
 }
 function previewLimit(){
  const q=$('previewQuality').value
@@ -116,6 +116,7 @@ function restorePreferences(){
  gradeIndex=Number.isInteger(prefs.grade)&&prefs.grade>=0&&prefs.grade<=3?prefs.grade:0
  if(prefs.pro)putControls(prefs.pro)
  $('previewQuality').onchange=()=>{
+  send({op:'vaultBuild',limit:previewLimit()})
   if(!id)return
   delete active()._safeSize
   if(room==='print'||printMode)refreshProof=true

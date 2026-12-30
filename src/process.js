@@ -8,13 +8,13 @@ const processSteps={
  curve:['显影曲线','Develop curve',7,()=>Object.values(d.curves||{}).some(p=>p.some(([x,y])=>x!==y))],
  palette:['调色板','Palette',8,()=>!!d.palette],
  mask:['局部蒙版','Local masks',6,()=>!!d.masks?.length],
- texture:['颗粒与暗角','Grain & vignette',0,()=>!!(d.grain||d.vignette||d.fade||d.glow||d.palette?.grain),4],
- detail:['细节与锐化','Sharpening',0,()=>!!d.sharp,6],
+ texture:['冲印质感','Print finish',-1,()=>hasFinish(d.printFX)],
+ detail:['细节与锐化','Sharpening',0,()=>!!d.sharp,5],
  cleanup:['降噪与质感','Noise & texture',0,()=>!!(d.noise||d.clarity||d.haze||d.texture||d.chromaNoise),2]
 }
 const processPresets=[
- ['标准修图','Standard','exposure white crop film palette mask detail'],
- ['胶片暗房','Film darkroom','crop exposure white film curve mask palette texture detail'],
+ ['标准修图','Standard','exposure white crop film palette mask detail texture'],
+ ['胶片暗房','Film darkroom','crop exposure white film curve mask palette detail texture'],
  ['快速调整','Quick edit','exposure white palette crop']
 ]
 let guide=null,arrangingPhoto='',historyPhoto=''
@@ -29,10 +29,14 @@ function photoPlan(){
  if(f.plan)return f.plan
  const data=stored('plan.'+id,{})
  const preset=processPresets[data.preset]?data.preset:0
- const order=data.order||defaultSteps(preset)
- return f.plan={preset,order,marks:data.marks||{}}
+ const order=Array.isArray(data.order)?[...new Set(data.order.filter(k=>Object.hasOwn(processSteps,k)))]:defaultSteps(preset)
+ if(!order.length)order.push(...defaultSteps(preset))
+ const plan={preset,order,marks:data.marks||{},optional:data.optional||{}}
+ if(order.every(k=>stepOptional(plan,k)))plan.optional[order[0]]=false
+ return f.plan=plan
 }
 function savePlan(plan){
+ if(plan.order.every(k=>stepOptional(plan,k)))plan.optional={...plan.optional,[plan.order[0]]:false}
  active().plan=plan
  if(!isBack)storeLocal('plan.'+id,plan)
  showPanel()
@@ -44,8 +48,8 @@ function stepDone(k,plan){
 }
 function processPanel(a,history){
  const plan=photoPlan(),{order,preset}=plan,editing=arrangingPhoto===id
- const next=order.find(k=>!stepDone(k,plan)),n=order.filter(k=>stepDone(k,plan)).length
- const card=el('section','<div class="row processHead"><select aria-label="'+menuLang('选择流程','Choose workflow')+'">'+processPresets.map(([zh,en],i)=>'<option value="'+i+'" '+(i===preset?'selected':'')+'>'+menuLang(zh,en)+'</option>').join('')+'</select><small>'+n+' / '+order.length+'</small><button class="sub">'+(editing?menuLang('完成','Done'):menuLang('自定义','Customize'))+'</button></div><progress max="'+order.length+'" value="'+n+'"></progress>')
+ const flow=flowState(plan),{next,n,required,bonus,b,complete}=flow
+ const card=el('section','<div class="row processHead"><select aria-label="'+menuLang('选择流程','Choose workflow')+'">'+processPresets.map(([zh,en],i)=>'<option value="'+i+'" '+(i===preset?'selected':'')+'>'+menuLang(zh,en)+'</option>').join('')+'</select><small>'+n+' / '+required.length+'</small><button class="sub">'+(editing?menuLang('完成','Done'):menuLang('自定义','Customize'))+'</button></div><div class="flowPreview'+(complete?' complete':'')+'">'+flowRing(flow)+'<div><b>'+(next?menuLang('下一步','Next')+' · '+stepName(next):menuLang('流程完成','Complete'))+'</b><small>'+menuLang('必选','Required')+' '+n+' / '+required.length+(bonus.length?'　'+menuLang('可选','Optional')+' '+b+' / '+bonus.length:'')+'</small></div></div>')
  card.className='panel processPanel'
  const select=card.querySelector('select')
  select.onchange=()=>{const i=+select.value;savePlan({preset:i,order:defaultSteps(i),marks:plan.marks})}
@@ -64,6 +68,13 @@ function processPanel(a,history){
     savePlan(plan)
    }).disabled=i>=0&&order.length===1
    const label=el('span',name);row.append(label)
+   if(i>=0){
+    const maybe=stepOptional(plan,k)
+    const b=control(maybe?menuLang('可选','Optional'):menuLang('必选','Required'),menuLang('切换必选与可选','Toggle optional'),()=>{
+     plan.optional={...plan.optional,[k]:!maybe};savePlan(plan)
+    })
+    b.className='requireStep';b.disabled=!maybe&&required.length===1
+   }
    if(i>=0)for(const dir of [-1,1]){
     control(ic(dir<0?'chevron-up':'chevron-down'),(dir<0?menuLang('上移','Move up'):menuLang('下移','Move down'))+' · '+name,()=>{
      order.splice(i,1);order.splice(i+dir,0,k);savePlan(plan)
@@ -77,7 +88,7 @@ function processPanel(a,history){
     savePlan(plan)
    })
    mark.setAttribute('role','checkbox');mark.setAttribute('aria-checked',String(done))
-   control('<span>'+name+'</span>'+ic('chevron-right'),name,()=>enterStep(k)).className='stepLink'
+   control('<span>'+name+'</span>'+(stepOptional(plan,k)?'<small>'+menuLang('可选','Optional')+'</small>':'')+ic('chevron-right'),name,()=>enterStep(k)).className='stepLink'
   }
   card.append(row)
  }
@@ -93,6 +104,13 @@ function processPanel(a,history){
 function enterStep(k){
  if(!k)return tab(4)
  const [,,target,,section]=processSteps[k]
+ if(target===-1){
+  guide=null
+  if(contactMode){contactMode=false;restoreSheet();syncMode()}
+  $('printFinish').open=true;openLab()
+  requestAnimationFrame(()=>$('printFinish').scrollIntoView({block:'nearest'}))
+  return
+ }
  if(target===1)styleScope='photo'
  if(section!=null)opened.add(section)
  guide={key:id,k,panel:target}
@@ -103,12 +121,61 @@ function enterStep(k){
  }
 }
 function guideBar(){
+ syncFlowDock()
  const bar=$('processGuide')
  if(!guide||guide.key!==id||guide.panel!==panel){guide=null;bar.hidden=true;return}
  const {k}=guide,plan=photoPlan(),i=plan.order.indexOf(k)
- const next=plan.order.slice(i+1).find(v=>!stepDone(v,plan))
+ const next=plan.order.slice(i+1).find(v=>!stepOptional(plan,v)&&!stepDone(v,plan))||plan.order.slice(0,i).find(v=>!stepOptional(plan,v)&&!stepDone(v,plan))
  bar.hidden=false
  bar.innerHTML='<button>'+ic('arrow-left')+menuLang('流程','Workflow')+'</button><span class=cut>'+stepName(k)+'</span><button>'+(next?menuLang('下一步','Next'):menuLang('返回流程','Review'))+ic('chevron-right')+'</button>'
  bar.firstChild.onclick=()=>tab(4);bar.lastChild.onclick=()=>enterStep(next)
  bar.classList.toggle('complete',stepDone(k,plan))
+}
+
+const optionalDefaults=['range','curve','palette','mask','detail','cleanup','texture']
+const stepOptional=(plan,k)=>plan.optional?.[k]??optionalDefaults.includes(k)
+function flowState(plan=photoPlan()){
+ const choices=plan.order.filter(k=>stepOptional(plan,k)),fixed=plan.order.filter(k=>!stepOptional(plan,k))
+ const required=fixed.length?fixed:choices,bonus=fixed.length?choices:[]
+ const done=k=>stepDone(k,plan),n=required.filter(done).length,b=bonus.filter(done).length
+ const next=required.find(k=>!done(k)),complete=!next
+ return {plan,done,required,bonus,next,n,b,complete}
+}
+function flowRing(state){
+ const {required,bonus,done,complete,n}=state
+ const arcs=(keys,r,width)=>keys.map((k,i)=>{
+  const a=Math.PI*2/keys.length,offset=Math.min(.09,a*.13)
+  const p=t=>[32+r*Math.sin(t),32-r*Math.cos(t)].map(v=>v.toFixed(2)).join(' ')
+  const path='M'+p(i*a+offset)+' A'+r+' '+r+' 0 '+(a-2*offset>Math.PI?1:0)+' 1 '+p((i+1)*a-offset)
+  return '<g stroke-width="'+width+'"><path class=unfilled d="'+path+'"/><path class="charged'+(done(k)?' lit':'')+'" data-arc="'+k+'" pathLength="100" d="'+path+'"/></g>'
+ }).join('')
+ return '<svg class="orbArt" fill="none" stroke-linecap="round" viewBox="0 0 64 64" aria-hidden="true">'+arcs(required,27,5)+arcs(bonus,20,2.4)+(complete?'<path class=orbCheck d="M22 32l7 7 14-15" stroke-width="4" stroke-linejoin="round" pathLength="100"/>':'<text x=32 y=38 text-anchor=middle>'+n+'</text>')+'</svg>'
+}
+let flowView=null
+function syncFlowDock(){
+ const dock=$('flowDock')
+ if(!dock)return
+ dock.hidden=!id||!active()||isBack
+ if(dock.hidden)return
+ const st=flowState(),{plan,required,bonus,n,b,done,complete,next}=st
+ const sig=[id,required.join(','),bonus.join(','),plan.order.filter(done).join(','),stepName('white')].join('|')
+ if(flowView?.sig===sig)return
+ const prior=flowView?.id===id?flowView:null
+ const filled=plan.order.filter(k=>done(k)&&prior?.order.includes(k)&&!prior?.lit.includes(k))
+ const celebrate=!!prior&&!prior.complete&&complete&&filled.length>0
+ flowView={sig,id,order:[...plan.order],lit:plan.order.filter(done),complete}
+ const title=complete?menuLang('流程完成','Complete'):menuLang('流程','Workflow')+'  '+n+' / '+required.length
+ const sub=complete?(bonus.length?menuLang('可选','Optional')+' '+b+' / '+bonus.length:menuLang('已完成全部步骤','All done')):stepName(next)
+ $('flowOrb').innerHTML=flowRing(st)
+ $('flowCaption').innerHTML='<b>'+title+'</b><small>'+sub+'</small>'
+ dock.title=title+' · '+sub;dock.setAttribute('aria-label',dock.title)
+ dock.classList.toggle('finished',complete)
+ if(!reduced()&&room==='edit'&&filled.length){
+  for(const key of filled)dock.querySelector('[data-arc="'+key+'"]')?.animate([{strokeDashoffset:100},{strokeDashoffset:0}],{duration:540*motionFactor(),easing:travelEase})
+  $('flowOrb').animate([{transform:'scale(1)'},{transform:celebrate?'scale(1.32)':'scale(1.13)',filter:'drop-shadow(0 0 6px #ffc372)'},{transform:'scale(1)'}],{duration:(celebrate?960:620)*motionFactor(),easing:travelEase})
+  if(celebrate){
+   dock.querySelector('.orbCheck').animate([{strokeDashoffset:100},{strokeDashoffset:0}],{delay:160,duration:600*motionFactor(),fill:'backwards',easing:travelEase})
+   dock.animate([{boxShadow:'0 0 0 0 #f3bb6700'},{boxShadow:'0 0 22px 2px #f3bb6740'},{boxShadow:'0 0 34px 5px #f3bb6700'}],{duration:1280*motionFactor(),easing:travelEase})
+  }
+ }
 }

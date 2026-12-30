@@ -4,7 +4,9 @@ function syncOutputThumb(){
  if(room!=='output'||!id)return
  const c=$('scopeChoices').querySelector('canvas'),ctx=c.getContext('2d')
  const s=sheetVisible()&&printSource===id?pageSource:sampleBuffer?.id===id?transferSurface():preparedPhoto(active())
- if(c._frame===s&&c._key===id)return
+ const key=JSON.stringify([id,printMode,$('fmt').value,active()?.d.printFX])
+ if(c._frame===s&&c._key===id&&c._settings===key)return
+ c._settings=key;outputFinish(s)
  c._frame=s;c._key=id
  ctx.fillStyle='#242221';ctx.fillRect(0,0,c.width,c.height)
  if(!usable(s))return

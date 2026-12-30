@@ -1,3 +1,9 @@
+# 1.4 Windows x64 更新包
+
+关闭 Luma，备份程序目录，在副本中解压并合并文件。保留原有 WebView2Loader.dll、WebView2 Runtime、Python 3.12 环境、deps、heif 和可选模型。更新包不包含这些组件。启动器优先读取 LUMA_PYTHON，其次使用原开发环境解释器，最后尝试 PATH 中的 python.exe。
+
+从源码构建时，下面的 cargo 命令加 --release，并改从 target/release 复制 Luma.exe。另运行 rustc --edition 2021 --crate-type cdylib -O rawdev.rs -o rawdev.dll。本地识别请参阅 [模型说明](local_vision/README.md)。运行 python validation/vault_test.py 验证预览库。
+
 # Windows 构建与验证
 
 这是基于 Studio3 的源码快照。下面的步骤不是安装器。命令在仓库根目录运行。

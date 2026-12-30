@@ -1,15 +1,15 @@
-const labKeys=['film','amount','negativeEV','paperEV','paperContrast','paperWarm']
+const labKeys=['film','amount','negativeEV']
 function filmCard(){
  const index=d.film||0,stock=stockPairs[index]||['胶片不可用','']
- return '<div class="row sectionTitle"><b>胶片冲印</b><small class=cut '+(index>0&&index<=6?'title="Andrea Volpato · CC BY-SA 4.0"':'')+'>'+esc(stock[0])+'</small></div>'+
+ return '<div class="row sectionTitle"><b>底片色彩</b><small class=cut '+(index>0&&index<=6?'title="Andrea Volpato · CC BY-SA 4.0"':'')+'>'+esc(stock[0])+'</small></div>'+
  (!stockGroup?'<select id=stock class=wide aria-label="胶片型号" onchange="pickStock(+this.value)">'+[0,...stockIds().filter(k=>!hiddenStocks.has(k)||index===k)].map(i=>'<option value="'+i+'" '+(i===index?'selected':'')+'>'+esc(stockPairs[i][0])+'</option>').join('')+'</select>':'')+
  (index?'<div class=paperTag>'+(index<=6?'配套相纸 / 印片　':'')+'<b>'+esc(stock[1])+'</b></div>'+
- slider(['amount','混合强度',0,100,1,45])+slider(['negativeEV','底片 EV',-2,2,.05])+slider(['paperEV','放印 EV',-1.5,1.5,.05])+slider(['paperContrast','相纸反差'])+slider(['paperWarm','相纸暖调'])+
- '<div class=hint>底片曝光在模拟前生效。增加放印曝光使成片变暗。</div>':'')+
+ slider(['amount','混合强度',0,100,1,45])+slider(['negativeEV','底片 EV',-2,2,.05])+
+ '<div class=hint>底片曝光在模拟前生效。放印与质感在冲印中调整。</div>':'')+
  '<button class="sub wide printLink" onclick="openLab()">'+ic('printer')+'相纸排版与打印</button>'
 }
 function pickStock(i){
- if(!i)return resetBlock('胶片冲印',labKeys)
+ if(!i)return resetBlock('底片色彩',labKeys)
  update(stockPairs[i][0],{film:i,amount:d.amount??strengthFor(i)})
 }
 function statusUndo(){
@@ -50,7 +50,7 @@ function resetCards(a){
  if(panel===1&&!wholeScope()){
   rows=a.querySelectorAll('.panel > .row,.styleExtra > .row')
   restoreButton(rows[0],stockGroup?'胶片':'相机风格',()=>{if(stockGroup)return pickStock(0);if(d.preset!=null)update('复位 · 相机风格',clearLook(),true)})
-  button(rows[1],'胶片冲印',labKeys)
+  button(rows[1],'底片色彩',labKeys)
   button(rows[2],'参考色彩',['ref','match','stats'])
  }
  if(panel===2&&aiTab==='device')restoreButton(rows[0],'AI 修复和选区',()=>{
@@ -172,9 +172,9 @@ function finishPaperInput(){
 function layoutPage(interactive=false){
  interactive=interactive===true
  if(!pageSource||!id||printSource!==id)return
- if(!interactive)rememberSheet()
+ if(!interactive){rememberSheet();syncFinish()}
  const [w,h]=active()?.w?outputSize():[pageSource.width,pageSource.height],paper=+$('paper').value,dpi=+$('resolution').value,cover=$('coverageMode').value==='fill'
- const win=catalog[paper].window
+ const win=barePrint?null:catalog[paper].window
  const sheet=deckSheet(active(),aspect(pageSource))
  const landscape=sheet.W>sheet.H
  $('edge').max=Math.min(30,Math.min(...papers[paper])/2-5)
@@ -182,7 +182,7 @@ function layoutPage(interactive=false){
  $('fitOptions').hidden=contactMode
  $('fitOptions').children[0].classList.toggle('on',!cover)
  $('fitOptions').children[1].classList.toggle('on',cover)
- if(!interactive)syncReel(paper)
+ if(!interactive&&!barePrint)syncReel(paper)
  const {W,H,iw,ih,left,top,cw,ch,x,y}=sheet,{zoom}=positionFor(),m=win?0:+$('edge').value
  const ppi=Math.round(25.4*Math.min(w/cw,h/ch))
  viewport={iw,ih,cw,ch,left,top,W,H,zoom};if(!interactive)placePaper();frameControls(win)
@@ -194,9 +194,12 @@ function layoutPage(interactive=false){
  ctx.scale(s,s);ctx.save();ctx.beginPath();ctx.rect(left,top,iw,ih);ctx.clip()
  if(!contactMode)ctx.drawImage(pageSource,left+(iw-cw)*(cw>iw?x/100:.5),top+(ih-ch)*(ch>ih?y/100:.5),cw,ch)
  ctx.restore()
+ if(!contactMode)dressPrint(ctx,d.printFX,visibleImageRect(sheet),true)
+ else{finishTarget=null;finishSerial++;clearTimeout(finishTimer)}
  if(win&&!contactMode)drawInk(ctx,paper,W,H,top,ih)
  txt('marginMM',m+' mm');txt('paperSize',W+' × '+H+' mm  ·  '+Math.round(W*dpi/25.4)+' × '+Math.round(H*dpi/25.4)+' px')
  txt('ppi',ppi+' PPI'+(ppi<dpi?' · 输出需插值':' · 分辨率充足')+(cw>iw+.01||ch>ih+.01?' · 裁去约 '+Math.round(100*(1-Math.min(iw,cw)*Math.min(ih,ch)/(cw*ch)))+'%':' · 保留整幅'))
+ if(barePrint)txt('paperSize',w+' × '+h+' px')
  $('ppi').classList.toggle('gold',ppi<dpi)
  txt('pagePath',dest);txt('labFilm',currentFilmName().join('  /  ')+(d.model>=0&&!whole?' · 未缓存 AI 将在输出时运行':''))
  layoutKey={paper,dpi,margin:m,landscape,cover,x,y,zoom}
@@ -216,6 +219,7 @@ function makePage(confirmed=false){
 }
 function sheetRows(){return room==='output'&&printMode?batch():checked.size?sequence.filter(f=>checked.has(f.id)):sequence}
 function setSheet(on){
+ if(on)barePrint=false
  if(contactMode!==on){
   rememberSheet();turnStock(on?1:-1);contactMode=on;sheetIndex=0;restoreSheet()
  }
@@ -249,7 +253,7 @@ function drawContact(canvas,ctx,W,H,m){
    const w=im.naturalWidth||im.width,ph=im.naturalHeight||im.height
    const k=Math.min(cw/w,h/ph)
    ctx.save();ctx.fillStyle='white';ctx.fillRect(x,y,cw,h)
-   ctx.drawImage(im,x+(cw-w*k)/2,y+(h-ph*k)/2,w*k,ph*k);ctx.restore()
+   ctx.drawImage(im,x+(cw-w*k)/2,y+(h-ph*k)/2,w*k,ph*k);dressPrint(ctx,f.d.printFX,[x+(cw-w*k)/2,y+(h-ph*k)/2,w*k,ph*k]);ctx.restore()
   }
   contactPaint.set(f.id,paint)
   const source=developedPhoto(f)||preparedPhoto(f)

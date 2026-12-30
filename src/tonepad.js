@@ -5,7 +5,7 @@ const padChoices=[
  ['amber','琥珀','#d88c47'],['gold','金黄','#f0c769'],['cool','冷调','#819fcc'],
  ['lush','浓郁','#6eae9d'],['pearl','珍珠','#d4c9e8'],['cinema','电影','#739fa9'],['mono','银盐','#999999']
 ]
-const padTextures=[['standard','标准'],['skin','柔肤'],['glow','光晕'],['film','胶片']]
+const padTextures=[['standard','标准'],['skin','柔肤']]
 let padSerial=0,padGesture=null
 const padActive=()=>d.palette
 const padValue=()=>({style:'neutral',tone:0,color:0,strength:80,texture:'standard',depth:60,grain:false,...padActive()})
@@ -19,8 +19,6 @@ function padWrite(spec,title,gesture=false){
 function padChoose(key,value){
  let v=padValue()
  if(key==='style'&&value==='neutral')return padWrite(null,'调色板')
- if(key==='grain')value=!v.grain
- if(key==='style'&&!padActive())v.texture=value==='mono'?'standard':'film'
  if(key==='style'&&value==='auto'){v.tone=0;v.color=0;v.strength=82}
  if(key==='texture'&&value!=='standard'&&!v.depth)v.depth=60
  if(key==='texture'&&value==='standard')v.grain=false
@@ -86,8 +84,8 @@ function refreshPad(){
  el.style.setProperty('--xx',(50+v.color*.5)+'%');el.style.setProperty('--yy',(50-v.tone*.5)+'%')
  el.classList.toggle('monoPad',v.style==='mono')
  el.classList.toggle('hasGrade',!!padActive())
- for(const n of el.querySelectorAll('[data-look],[data-texture],.silver')){
-  const on=n.dataset.look?v.style===n.dataset.look:n.dataset.texture?v.texture===n.dataset.texture:v.grain
+ for(const n of el.querySelectorAll('[data-look],[data-texture]')){
+  const on=n.dataset.look?v.style===n.dataset.look:v.texture===n.dataset.texture
   n.classList.toggle('on',on);n.setAttribute('aria-pressed',String(on))
  }
  for(const key of ['tone','color','strength','depth']){
@@ -113,7 +111,7 @@ function createPad(a){
  '<div class="padTools"><div class="padLooks">'+padChoices.map(([key,name,color])=>'<button data-look="'+key+'" style="--wash:'+color+'" title="'+name+'"><img alt="" draggable="false" '+(thumb?'src="'+thumb+'"':'')+'><span>'+name+'</span></button>').join('')+'</div>'+
  '<div class="padNumbers"><span>色调</span><output data-value="tone"></output><i></i><span>颜色</span><output data-value="color"></output></div>'+
  '<div tabindex="0" role="group" class="padField" title="左右调整颜色，上下调整色调"><div class="padPlot"><i></i></div></div>'+
- intensity('strength','强度')+'<div class="padTextures">'+padTextures.map(([key,label])=>'<button data-texture="'+key+'">'+label+'</button>').join('')+'<button class="silver" aria-label="颗粒" title="颗粒"><i></i></button></div>'+intensity('depth','质感')+'</div>'
+ intensity('strength','强度')+'<div class="padTextures">'+padTextures.map(([key,label])=>'<button data-texture="'+key+'">'+label+'</button>').join('')+'</div>'+intensity('depth','质感')+'</div>'
  a.append(host)
  const toggle=host.querySelector('.padToggle')
  toggle.tabIndex=-1;toggle.style.pointerEvents='none'
@@ -121,7 +119,6 @@ function createPad(a){
  restoreButton(host.querySelector('.padHead'),'调色板',()=>padWrite(null,'调色板'))
  for(const n of host.querySelectorAll('[data-look]'))n.onclick=()=>padChoose('style',n.dataset.look)
  for(const n of host.querySelectorAll('[data-texture]'))n.onclick=()=>padChoose('texture',n.dataset.texture)
- host.querySelector('.silver').onclick=()=>padChoose('grain')
  const looks=host.querySelector('.padLooks')
  looks.onwheel=e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)&&looks.scrollWidth>looks.clientWidth){e.preventDefault();looks.scrollLeft+=e.deltaY}}
  let slide
@@ -137,7 +134,7 @@ function createPad(a){
   s.onpointercancel=()=>endPad(true)
  }
  const plane=host.querySelector('.padField')
- const write=(tone,color,gesture)=>padWrite({...padValue(),...(!padActive()?{texture:'film'}:{}),tone:cap(Math.round(tone),-100,100),color:cap(Math.round(color),-100,100)},'调色板',gesture)
+ const write=(tone,color,gesture)=>padWrite({...padValue(),tone:cap(Math.round(tone),-100,100),color:cap(Math.round(color),-100,100)},'调色板',gesture)
  const move=e=>{
   if(!padGesture||!plane.hasPointerCapture(e.pointerId))return
   const r=getBox(plane.querySelector('.padPlot'))

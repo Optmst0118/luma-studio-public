@@ -1300,3 +1300,43 @@ body #inspector .slider{grid-template-columns:65px minmax(0,1fr) 54px 23px;align
 #processGuide{justify-content:space-between;gap:4px;padding:0 12px 4px;font-size:12px}
 #processGuide button{font-size:11px}
 body:not([data-room=edit]) #processGuide,#processGuide[hidden]{display:none}
+
+/* Single-frame progress, just above the transport. */
+body:not([data-room=edit]) #flowDock,#flowDock[hidden],#outputFinish[hidden],body:not([data-room=output]) #outputFinish{display:none!important}
+#flowDock{display:flex;align-items:center;justify-content:center;flex:none;gap:8px;min-width:132px;height:36px;border-radius:22px;padding:1px 14px 1px 4px;background:#1a1918;border:1px solid #e8bc7830;box-shadow:inset 0 1px 2px #0006,0 1px 0 #ffffff09;line-height:1.26}
+#flowDock:hover,#flowDock.finished{background:#30271e;border-color:#ffc77960}
+#flowOrb{display:block;width:32px;height:32px}
+#flowCaption,.flowPreview>div{display:flex;flex-direction:column;align-items:flex-start;gap:1px;font-variant-numeric:tabular-nums}
+#flowCaption b{font-size:11px;color:#edce9c;font-weight:600;white-space:pre}
+#flowCaption small{font-size:10px;color:#b9b1a6}
+#flowOrb .orbArt,.flowPreview .orbArt{width:100%;height:100%;display:block;stroke:none;overflow:visible}
+.orbArt .unfilled{stroke:#5a5046}.orbArt .charged{stroke:#ffcf80;stroke-dasharray:100;stroke-dashoffset:100}
+.orbArt .charged.lit,.orbCheck{stroke-dashoffset:0;filter:drop-shadow(0 0 2px #ef9b4380)}
+.orbArt text{fill:#f4dab1;font-size:18px;font-weight:520}.orbArt .orbCheck{stroke:#ffda8b;stroke-dasharray:100}
+.flowPreview{display:flex;align-items:center;gap:15px;margin:6px 0 12px;padding:9px 12px;background:#0002;border-radius:12px}
+.flowPreview .orbArt{width:62px;height:62px;flex-shrink:0}
+.flowPreview.complete{background:radial-gradient(circle at 44px center,#77471c59,transparent 65%),#221f1c;color:#f6d29b}
+.flowPreview small,.processStep .stepLink small{font-size:11px;color:#b1a99d}
+.processStep .stepLink small{margin-left:auto}
+.processStep .requireStep{font-size:11px;padding:4px;color:#e3c18d}
+@media(max-width:1180px){#flowDock{min-width:0;padding:0 6px 0 2px}#flowCaption small{display:none}}
+@media(max-width:1040px){#flowCaption{display:none}#flowDock{padding:0 1px}main>.tools{padding-inline:6px}}
+/* Keep all physical effects downstream of framing. */
+#outputFinish{position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;z-index:2}
+#paperDialog.bare :is(.stockName,#paperReel,#paperCaption,#fitOptions,#frameTools,#lettering,#printAdvanced){display:none!important}
+#paperDialog .pageModes{display:flex}#paperDialog .pageModes button{flex:1;white-space:nowrap;justify-content:center}
+#paperDialog #printFinish{margin-top:9px;border-top:1px solid #ffffff12;background:transparent;padding:4px 0}
+#paperDialog #printFinish summary{padding:7px 0;color:#ebd4b0;font-size:13px;font-weight:520;cursor:pointer}
+#paperDialog #printFinish #finishFine{margin:0;padding:0;background:none}
+#paperDialog #printFinish #finishFine summary{font-size:12px;color:#b0aaa3}
+#fxDot{display:inline-block;width:5px;height:5px;margin-left:7px;border-radius:100%;background:#ffcb89;box-shadow:0 0 7px #ffb250}
+#fxDot[hidden]{display:none}
+#paperDialog #printFinish label{display:grid;grid-template-columns:66px 1fr 33px;gap:7px;align-items:center;min-height:31px;margin:1px 0;font-size:12px;color:#d4d0ca}
+#paperDialog #printFinish input{min-width:0;width:100%;margin:0}
+#paperDialog #printFinish output{text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:#d6bb92}
+#paperDialog #printFinish .printModes{display:flex;gap:4px;margin:4px 0 9px}
+#paperDialog #printFinish .printModes button{flex:1;justify-content:center;font-size:11px;padding:6px 3px;gap:4px;border-radius:8px;white-space:nowrap}
+#paperDialog #printFinish .printModes button.on{color:#ffdcab;background:#644b30}
+#paperDialog #printFinish .printModes #washUndo{max-width:28px}
+#paperDialog #fxReset{font-size:11px;padding:5px 8px}
+body #paperDialog #pageCanvas.washPrint{cursor:crosshair;touch-action:none}

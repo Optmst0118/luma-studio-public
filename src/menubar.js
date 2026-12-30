@@ -67,7 +67,7 @@ function fileCommands(index){
   primary('自动白平衡','Auto white balance',0,()=>autoLight(true),'pipette'),
   null,tool('光色','Light & color',0,'','sliders-horizontal'),tool('曲线','Curves',7,'C','spline'),
   tool('色彩风格','Color styles',1,'','palette'),tool('HDR/RAW','HDR/RAW',5,'H','sun'),
-  sub('照片质感','Texture',[texture('标准','Standard','standard'),texture('柔肤','Soft skin','skin'),texture('光晕','Glow','glow'),texture('胶片','Film','film')]),
+  sub('照片质感','Texture',[texture('标准','Standard','standard'),texture('柔肤','Soft skin','skin')]),
   null,tool('流程','Workflow',4,'','list-checks')]
  case 3:return [
   cmd('上一张','Previous photo',()=>step(-1),has&&sequence.length>1,room==='print'?'':'←'),
@@ -82,7 +82,8 @@ function fileCommands(index){
   sub('切换原片','Source file',['raw','jpg'].map(k=>cmd(k.toUpperCase(),k.toUpperCase(),()=>pickVariant(k),has&&(roll||room==='edit')&&!!pair,'','',!!pair&&pair[k]===active())))]
  case 4:return [
   prefs('通用','General','general','settings'),prefs('显示与性能','Display & performance','preview','monitor'),
-  prefs('文件与导出','Files & export','storage','folder-output'),prefs('胶片库','Film library','film','film'),prefs('AI 服务','AI services','cloud','cloud'),
+  prefs('文件与导出','Files & export','storage','folder-output'),
+  cmd('RAW 预览库','RAW preview library',()=>{openPreferences('storage');requestAnimationFrame(()=>$('vaultGroup').scrollIntoView({block:'center'}))},true,'','hard-drive'),prefs('胶片库','Film library','film','film'),prefs('AI 服务','AI services','cloud','cloud'),
   null,sub('界面语言','Language',[['zh','简体中文'],['en','English']].map(([k,label])=>cmd(label,label,()=>{$('language').value=k;$('language').dispatchEvent(new Event('change'))},true,'','',$('language').value===k))),
   check('GPU 快速试色','GPU previews','gpuPreview'),check('减少动态效果','Reduce motion','reduceMotion')]
  case 5:return [

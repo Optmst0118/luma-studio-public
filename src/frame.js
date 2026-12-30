@@ -65,7 +65,7 @@ function bindFrame(){
   const r=c.getBoundingClientRect(),v=viewport
   return {x:((e.clientX-r.left)/r.width*v.W-v.left)/v.iw,y:((e.clientY-r.top)/r.height*v.H-v.top)/v.ih}
  }
- const valid=()=>room==='print'&&!contactMode&&viewport&&id===printSource
+ const valid=()=>room==='print'&&!barePrint&&!washActive&&!contactMode&&viewport&&id===printSource
  const distance=()=>{let [a,b]=[...pointers.values()];return Math.hypot((a.x-b.x)*viewport.iw,(a.y-b.y)*viewport.ih)}
  function start(){
   const [a,b]=[...pointers.values()]
@@ -145,8 +145,8 @@ function frameControls(win){
  $('frameUndo').disabled=!paperUndo.some(([k])=>k===positionKey())
  $('paperZoom').value=Math.round(positionFor().zoom*1000)/10
  txt('zoomValue',$('paperZoom').value+'%')
- $('pageCanvas').classList.toggle('movable',!contactMode)
- $('pageCanvas').title=contactMode?'接触印样':'拖动构图 · 滚轮缩放 · 双击复位'
+ $('pageCanvas').classList.toggle('movable',!contactMode&&!barePrint)
+ $('pageCanvas').title=barePrint?'无边框 · 整幅照片':contactMode?'接触印样':'拖动构图 · 滚轮缩放 · 双击复位'
  $('printGroup').hidden=contactMode||checked.size<2
  txt('groupLabel','套用到已选 '+checked.size+' 张')
  txt('pageContinue',printBatch()?'导出已选 '+checked.size+' 张　→':'继续导出　→')

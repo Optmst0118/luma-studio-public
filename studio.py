@@ -142,6 +142,7 @@ def add(files,replace=False,start=None,origin='',resume=False,scan_key=None):
  if not returnpath:
   state['last']=[str(f) for f in paths.values()];save(['last'])
  emit(items=items,scanKey=scan_key,replace=replace,origin=origin,resume=resume,folder=str(paths[items[0]['id']].parent),select=start or items[0]['id'])
+ queue_raw((row["id"],staged[row["id"]],row["d"]) for row in items)
  for i in (items if len(items)<=144 else items[:18]):
   if i['thumb']:continue
   queue_thumb(i['id'],paths[i['id']])
@@ -159,6 +160,11 @@ def memory_free():
 def preview_size(a,limit):
  h,w=a.shape[:2]
  return small(a,min(limit,round(max(h,w)*((13500000 if limit>3840 else 9500000)/(h*w))**.5)))
+def display_budget():
+ # Two 3K display buffers fit in 112 MiB. Keep a small step-back buffer
+ # under memory pressure and allow a 1.25 GiB working set when available.
+ return min(1280,max(112,(memory_free()-2600)//3))
+
 def cache_budget():
  free=memory_free()
  return min(5120,max(512,free-3400))*1048576
@@ -188,12 +194,98 @@ def full(k,f=None):
   raise
  finally:
   with decode_lock:inflight.pop(k,None)
+import vault,printlook
+library=vault.Library(HOME,emit)
+def packed_view(bits,path,shared):
+ if shared and os.name=='nt':
+  name=path.stem+'-ram-'+secrets.token_hex(10)+'-'+str(bits.nbytes)+'.pix'
+  try:
+   mapping=mmap.mmap(-1,bits.nbytes,tagname='Local\\Luma-'+name)
+   np.ndarray(bits.shape,np.uint16,buffer=mapping)[:]=bits
+   preview_maps[path.name]=mapping
+   return name
+  except (OSError,ValueError,MemoryError):pass
+ tmp=path.with_suffix('.part');bits.tofile(tmp);os.replace(tmp,path)
+ return path.name
+
+def build_preview(key,k,f,d,limit,epoch):
+ if f.suffix[1:].lower() not in RAW or ident(f)!=k:return False
+ big=full(k,f)
+ if k not in rawdev.calibration:return False
+ H,W=big.shape[:2]
+ a=np.ascontiguousarray(preview_size(geometry(big,d,False),limit))
+ del big
+ rgb,gain=rawdev.develop(a,k,{})
+ rgba=cv2.cvtColor(rgb,cv2.COLOR_RGB2RGBA)
+ cv2.insertChannel(cv2.multiply(gain,16383.75,dtype=cv2.CV_16U),rgba,3)
+ if ident(f)!=k:return False
+ return library.put(key,k,a,rgba,dict(size=[W,H],cal=rawdev.calibration[k],exif=metadata(f),peakEV=float(gain.max())),epoch)
+
+def queue_raw(items,limit=None):
+ if returnpath or not library.enabled:return
+ jobs=[]
+ for k,f,d in items:
+  if f.suffix[1:].lower() not in RAW:continue
+  jobs.append((k,f,{}))
+  if any(d.get(n) for n in ('crop','rotation','flip','ratio','cx','cy')):jobs.append((k,f,d))
+ if jobs:library.enqueue(jobs,limit)
+
+def from_library(k,f,d,limit,plain=False):
+ if f.suffix[1:].lower() not in RAW:return
+ if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
+ data=library.read(k,d,limit,linear=not plain,view=True)
+ if data:
+  head,raw,bits=data
+  rawdev.calibration[k]=tuple(head['cal'])
+  darkroom.source_sizes[k]=tuple(head['size'])
+  return data
+
+def source_slice(f,k,n):
+ if f.suffix[1:].lower() in RAW:
+  item=library.read(k,{},library.limit,view=False) if ident(f)==k else None
+  if item:
+   head,a,_=item
+   rawdev.calibration[k]=tuple(head['cal']);darkroom.source_sizes[k]=tuple(head['size'])
+   return small(a,n)
+ return small(full(k,f),n)
+
+def disk_proof(q,f,serial,limit,obsolete):
+ k=q['id'];d=dict(q['d']);d.pop('printFX',None)
+ if d.get('model',-1)>=0:return False
+ plain=overlay_safe(q,d)
+ baked=bool(q.get('baked'))
+ use_limit=limit if baked else max(limit,library.limit)
+ entry=from_library(k,f,d,use_limit,plain)
+ if not entry:return False
+ if obsolete():return True
+ head,raw,bits=entry;W,H=head['size']
+ if not baked and use_limit>limit:
+  bits=small(bits,limit)
+  if raw is not None:raw=small(raw,limit)
+ info=dict(w=W,h=H,exif=head['exif'],**rawdev.info(k))
+ out=genid('proof'+str(serial)).with_suffix('.pix');base=None
+ if plain:
+  name=packed_view(bits,out,q.get('shared'))
+  b=bits[:,:,:3];peak=head['peakEV']
+  if q.get('fullFrame'):base=packed_view(bits,genid('plain'+str(serial)).with_suffix('.pix'),q.get('shared'))
+ else:
+  if palette.options(d)[0]:palette.prime(k,rawdev.preview(source_slice(f,k,640),k))
+  buffer,tuned,aux=rawdev.prepare(raw,k,d,hdr.maps(f,k))
+  b,gain=hdr.finish(process(buffer,tuned),tuned,aux)
+  if obsolete():return True
+  name=pixels(b,gain,out,q.get('shared'))
+  peak=float(gain.max()) if gain is not None else 0
+  base=packed_view(bits,genid('plain'+str(serial)).with_suffix('.pix'),q.get('shared'))
+ info.update(hist=meter(b),peakEV=peak,whole=False,budget=display_budget())
+ emit(surface=serial,id=k,w=b.shape[1],h=b.shape[0],file=name,base=base,baked=info if baked else None,diskHit=True)
+ return True
+
 def detection_source(f,k):
  src=large_source(f)
  if src is not None:
   darkroom.source_sizes[k]=(src.width,src.height)
   return stream_pixels(src,1440)
- if paths.get(k)==f:return rawdev.preview(small(full(k),1440),k)
+ if paths.get(k)==f:return rawdev.preview(source_slice(f,k,1440),k)
  a=decode(f);darkroom.source_sizes[k]=(a.shape[1],a.shape[0]);return small(a,1440)
 darkroom.source_reader=detection_source
 
@@ -225,7 +317,9 @@ def proof_worker(q,f):
   if not f or ident(f)!=k:raise ValueError('Source changed')
   limit=max(768,min(4608,int(q['limit'])))
   baked=bool(q.get('baked'));info=None
-  if baked and (busy.locked() or memory_free()<3600):emit(surface=serial,id=k,failed='busy');return
+  if baked and (busy.locked() or memory_free()<(950 if overlay_safe(q,d) else 3600)):emit(surface=serial,id=k,failed='busy');return
+  if disk_proof(q,f,serial,limit,obsolete):return
+  if baked and memory_free()<3600:emit(surface=serial,id=k,failed='busy');return
   src=cache.get(k)
   if src is None:raw=None if baked else preview_region(f,d,limit)
   if obsolete():return
@@ -256,7 +350,7 @@ def proof_worker(q,f):
   out=genid('proof'+str(serial)).with_suffix('.pix')
   name=pixels(b,gain,out,q.get('shared',False))
   base=None
-  if info:info.update(hist=meter(b),peakEV=float(gain.max()) if gain is not None else 0,whole=scene is not None,budget=min(1280,max(96,(memory_free()-3200)//3)))
+  if info:info.update(hist=meter(b),peakEV=float(gain.max()) if gain is not None else 0,whole=scene is not None,budget=display_budget())
   if q.get('fullFrame') or (info and not plain):
    base=genid('plain'+str(serial)).with_suffix('.pix')
    base=write_source(raw,d,f,k,base,shared=q.get('shared',False))
@@ -279,7 +373,7 @@ def anticipate(q):
     i=int(q['frame'])
     if not 0<=i<len(catalog[1]):return
     f=catalog[1][i]
-  if key not in cache and f.suffix[1:].lower() in RAW and q is focus_hint[0]:full(key,f)
+  if key not in cache and f.suffix[1:].lower() in RAW and q is focus_hint[0] and not (library.path/(vault.spec(key,{},library.limit)+'.lvp')).is_file():full(key,f)
  except (KeyError,ValueError,OSError,RuntimeError):pass
 
 def demand_proofs(q):
@@ -342,38 +436,46 @@ def early_raw(f,k,q,raw):
 def overlay_safe(q,d):
  return q.get('overlay',-1)==-1 and not set(d).difference(('rating','hdr','compress','fill','strength')) and d.get('hdr') and not d.get('compress') and not d.get('fill') and d.get('strength',100)==100
 def previewloop():
- prev=None;big=None;stream=None;original=None;bases={};proxy=None
+ prev=None;big=None;stream=None;original=None;bases={};proxy=None;disk=None;disk_key=None
  stages={}
  while True:
   q=requests.get()
   while not requests.empty():q=requests.get()
   try:
    k=q['id'];d=q['d'];ticket=q['ticket'];t=time.perf_counter()
-   if k==prev and big is None and stream is None:stream=large_source(paths[k])
+   size=min(4608,max(1600,int(q.get('limit',2880))))
+   wanted=vault.spec(k,d,size) if not q.get('detail') and not q.get('zoomAI') and d.get('model',-1)<0 else None
+   if k==prev and disk and wanted!=disk_key:prev=None
    if k!=prev or q.get("needInfo"):
     f=paths[k]
     if ident(f)!=k:raise ValueError('源文件已更改，请重新导入')
     if k!=prev:
      big=stream=prev=proxy=None;stages.clear();bases.clear();raw=a=b=gain=stage=aux=None
-     stream=large_source(f)
-     if stream is None:
+     disk=from_library(k,f,d,size,overlay_safe(q,d)) if wanted else None
+     disk_key=wanted if disk else None
+     stream=None if disk else large_source(f)
+     if not disk and stream is None:
       if k not in cache and q.get('arrival') and f.suffix[1:].lower() in RAW:
        camera_pool.submit(camera_arrival,f,k,q)
        rawdev.arrival.show=lambda raw:camera_pool.submit(early_raw,f,k,q,raw)
       try:big=full(k)
       finally:rawdev.arrival.show=None
      prev=k
-    if stream is not None:
+    if disk:
+     width,height=disk[0]['size']
+     original=np.ascontiguousarray(small(disk[2],640)[:,:,:3])
+    elif stream is not None:
      width,height=stream.width,stream.height
      original=stream_pixels(stream,640)
     else:
      height,width=big.shape[:2];original=small(big,640)
     darkroom.source_sizes[k]=(width,height)
-    original=rawdev.preview(original,k)
+    if not disk:original=rawdev.preview(original,k)
+    if disk and any(d.get(n) for n in ('crop','rotation','ratio','flip')):original=rawdev.preview(source_slice(f,k,640),k)
     palette.prime(k,original)
     source=rawdev.info(k) if k in rawdev.calibration else hdr.info(f,k)
     if q.get('autoHDR') and source.get('peak',1)>1 and k in rawdev.calibration:d={**d,'hdr':True,'compress':0,'fill':0}
-    emit(info=k,autoHDR=d is not q['d'],w=width,h=height,exif=metadata(f),stats=stats(original),**source)
+    emit(info=k,autoHDR=d is not q['d'],w=width,h=height,exif=disk[0]["exif"] if disk else metadata(f),stats=stats(original),**source)
    scene=cached_scene(k,d)
    # A newly focused frame can be developed while the full sensor-resolution
    # crop and comparison original are still pending. Never send this as final.
@@ -415,11 +517,24 @@ def previewloop():
    limit=min(4608,max(1600,int(q.get('limit',2880))))
    base=(k,key[5:11],limit,patch,key[:5] if patch else None)
    plain=not patch and scene is None and k in rawdev.calibration and overlay_safe(q,d)
+   if disk and not plain and disk[1] is None:
+    disk=from_library(k,paths[k],d,size)
+    if not disk:
+     prev=None
+     if requests.empty():requests.put(q)
+     continue
+   if disk and plain:
+    head,_,bits=disk
+    path=genid('before4').with_suffix('.pix')
+    name=packed_view(bits,path,q.get('shared'))
+    emit(render=ticket,diskHit=True,budget=display_budget(),id=k,same=True,gpuTone=False,whole=False,hist=meter(bits[:,:,:3]),peakEV=head['peakEV'],fast=fast,version=ticket,before=name,after=name,ai=False,w=bits.shape[1],h=bits.shape[0],ms=round(1000*(time.perf_counter()-t)))
+    continue
    if base in bases:
     raw,before,baseline_version,coords,base_name,identity=bases[base]
    else:
     coords=None
-    if stream is not None:
+    if disk:raw=disk[1]
+    elif stream is not None:
      geo=stream_geometry(stream,d);gw,gh=geo.width,geo.height
      if patch:
       n=128 if d.get('model')==5 else int(d.get('patch',384))
@@ -446,12 +561,14 @@ def previewloop():
     before=genid('before'+str(index))
     before=before.with_suffix('.pix');baseline_version=ticket
     identity=None
-    if plain:
+    if disk:base_name=packed_view(disk[2],before,q.get("shared"))
+    elif plain:
      rgb0,g0=rawdev.develop(raw,k,{})
      base_name=pixels(rgb0,g0,before,q.get('shared',False))
      identity=(meter(rgb0),float(g0.max()));del rgb0,g0
     else:base_name=write_source(raw,d,paths[k],k,before,coords,q.get('shared',False))
     bases[base]=raw,before,ticket,coords,base_name,identity
+   if wanted and not disk and not fast and k in rawdev.calibration and not (library.path/(wanted+'.lvp')).is_file():queue_raw([(k,paths[k],d)],limit)
    if plain and identity:
     if requests.empty():emit(render=ticket,id=k,same=True,gpuTone=False,whole=False,hist=identity[0],peakEV=identity[1],fast=fast,version=baseline_version,before=base_name,after=base_name,ai=False,w=raw.shape[1],h=raw.shape[0],ms=round(1000*(time.perf_counter()-t)))
     continue
@@ -475,8 +592,8 @@ def previewloop():
       stage.clear()
       stage.update(sensor=sensor,rgb=a,aux=aux)
      if not fast and not requests.empty():continue
-     stage.pop('layers',None)
-     stage.update(base=process(a,tuned,False),stamp=stamp)
+     stage.pop('layers',None);stage.pop('local_snapshot',None);stage.pop('palette_frame',None)
+     stage.update(base=process(a,tuned,False,stage=stage),stamp=stamp)
     b=stage['base'].copy();aux=stage['aux']
    else:
     raw,d,aux=rawdev.prepare(raw,k,d,hdr.maps(paths[k],k))
@@ -496,7 +613,7 @@ def previewloop():
    if not fast and not requests.empty():continue
    after=genid('after'+('f'+str(ticket%4) if fast else 'h'+str(ticket%2))).with_suffix('.pix')
    result=base_name if same else pixels(b,gain,after,q.get('shared',False))
-   emit(render=ticket,id=k,same=same,gpuTone=direct,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=base_name,after=result,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.perf_counter()-t)))
+   emit(render=ticket,diskHit=bool(disk),id=k,same=same,gpuTone=direct,whole=scene is not None,hist=histogram or meter(b),peakEV=float(gain.max()) if gain is not None else 0,fast=fast,version=baseline_version,before=base_name,after=result,ai=has,w=b.shape[1],h=b.shape[0],ms=round(1000*(time.perf_counter()-t)))
   except Exception as e:
    prev=None
    emit(error=log(e),bad=q.get('ticket'),tileError=bool(q.get('detail')))
@@ -600,6 +717,7 @@ def output(k,d,q,dest):
    tmp.rename(path)
   finally:tmp.unlink(missing_ok=True)
   return path
+ d=dict(d);fx=d.pop('printFX',None)
  emit(stage='解码与构图',phase=1)
  base=full(k)
  if palette.options(d)[0]:palette.prime(k,rawdev.preview(small(base,640),k))
@@ -620,6 +738,7 @@ def output(k,d,q,dest):
   a=photoprint.continuous_tone(a,max(1,round(a.shape[1]*scale)),max(1,round(a.shape[0]*scale)))
  if fmt in ['hdr','linear','pq'] and not d.get('hdr'):raise ValueError('请先启用 HDR')
  a,gain=hdr.finish(a,d,aux)
+ if fmt!='print' and not q.get('send'):a=printlook.finish(a,fx)
  suffix={'print':'jpg','spng':'png','spng16':'png','stif':'tif','p3jpg':'jpg','hdr':'jpg','linear':'tif','pq':'heic'}.get(fmt,fmt)
  path=unique(dest,stem+('-Print' if fmt=='print' else '-HDR' if fmt in ('linear','hdr','pq') else '-Luma'),'.'+suffix)
  tmpfile=dest/('.luma-'+uuid.uuid4().hex+'.'+suffix)
@@ -637,6 +756,7 @@ def output(k,d,q,dest):
     ex=Image.Exif();ex[306]=dt;ex[34665]={36867:dt,36868:dt};tags=ex.tobytes()
   if fmt=='print':
    layout=prepare_layout(f,q['layout'])
+   layout['printFX']=fx
    if layout.get('autoOrientation'):layout['landscape']=a.shape[1]>a.shape[0]
    photoprint.save_page(convert(a,P3,SRGB.tobytes()),tmpfile,layout,SRGB.tobytes(),tags)
   elif fmt in ("hdr","linear","pq"):hdr.save_hdr(a,gain,tmpfile,fmt,int(q.get("quality",96)),tags,date)
@@ -675,7 +795,7 @@ def contacts(q,dest):
   part=batch[offset:offset+n]
   def frame(item,size):
    if cancel.is_set():raise InterruptedError()
-   k=item['id'];d=item['d']
+   k=item['id'];d=dict(item['d']);fx=d.pop('printFX',None)
    base=full(k)
    if palette.options(d)[0]:palette.prime(k,rawdev.preview(small(base,640),k))
    raw,d,aux=rawdev.prepare(small(geometry(base,d,False),size),k,d,hdr.maps(paths[k],k))
@@ -683,7 +803,7 @@ def contacts(q,dest):
    scene=cached_scene(k,d)
    if scene is not None and d.get('mix',45)>0:raw=scene_mix(raw,scene,d)
    b=process(raw,d)
-   a,_=hdr.finish(b,d,aux)
+   a,_=hdr.finish(b,d,aux);a=printlook.finish(a,fx)
    emit(progress=part.index(item)+1,total=len(part),seconds=round(time.monotonic()-t,1),contact=True)
    return Image.fromarray(cv2.convertScaleAbs(convert(a,P3,SRGB.tobytes()),alpha=1/257))
   temp=dest/('.luma-'+uuid.uuid4().hex+'.jpg')
@@ -799,7 +919,7 @@ def looks(q):
    else:todo.append((p,i,dest))
   if not todo or look_latest[0]!=request:return
   src=preview_region(paths[k],options,430)
-  if src is None:src=small(geometry(full(k),options,False),430)
+  if src is None:src=small(geometry(source_slice(paths[k],k,library.limit),options,False),430)
   scene=cached_scene(k,options)
   first=int(q.get('first',0))
   todo.sort(key=lambda t:(not first<=t[1]<first+8,abs(t[1]-first)))
@@ -834,7 +954,7 @@ def style_palette(k,f,serial,d):
   with palette.styles_lock:primed=k in palette.sources
   if not primed:
    original=preview_region(f,{},640)
-   if original is None:original=small(full(k),640)
+   if original is None:original=source_slice(f,k,640)
    palette.prime(k,rawdev.preview(original,k))
   if serial!=palette_serial[0]:return
   result=palette.proofs(f,k,d)
@@ -875,6 +995,18 @@ def build_material(q):
   emit(material=serial,id=k,file=out.name,rows=rows)
  except Exception as e:emit(material=serial,failed=log(e))
 
+finish_current=[None]
+finish_worker=ThreadPoolExecutor(1)
+def finish_proof(q):
+ if finish_current[0] is not q:return
+ try:
+  result=printlook.proof(q['image'],q['fx'])
+  if finish_current[0] is q:emit(finishSerial=q['serial'],image=result,id=q['id'])
+ except Exception:
+  if finish_current[0] is q:emit(finishSerial=q['serial'],failed=True,id=q['id'])
+ finally:
+  if finish_current[0] is q:finish_current[0]=None
+
 def handle(q):
  global destination
  op=q['op']
@@ -895,6 +1027,7 @@ def handle(q):
    threading.Thread(target=finish_close,daemon=True).start()
    emit(note='等待当前分块安全结束')
    return
+  library.close()
   for primitive in CACHE.glob(PID+'-*.pix'):
    try:primitive.unlink()
    except OSError:pass
@@ -936,13 +1069,27 @@ def handle(q):
   for key,edit in changes.items():
    if state.get('lock-'+key):changes[key]={**state.get(key,{}),'rating':edit.get('rating',0)}
   state.update(changes);save(changes);emit(savedSet=True)
+  queue_raw((k,paths[k],v) for k,v in changes.items() if k in paths and any(v.get(n) for n in ('crop','rotation','ratio','flip')))
  elif op=='snap':
   key='snaps-'+q['id']
   state[key]=q['snaps'][-12:];save([key]);emit(note='已保存本地快照')
  elif op=='display':emit(screens=displayinfo.outputs())
  elif op=='diagnostic':
   (HOME/'validation'/'graphics.json').write_text(json.dumps(q.get('info',{}),ensure_ascii=False),'utf8')
+ elif op=='finishProof':finish_current[0]=q;finish_worker.submit(finish_proof,q)
+ elif op=='vaultStatus':library.status(True)
+ elif op in ('vaultPrefs','vaultFolder'):
+  def configure_cache():
+   library.configure(q)
+   if not q.get('clear') and library.enabled and (q.get('enabled') or q.get('paths') or q.get('resetPath')):
+    queue_raw((k,f,state.get(k,{})) for k,f in list(paths.items()))
+  fast_ui.submit(configure_cache)
+ elif op=='vaultBuild':
+  library.limit=max(1600,min(4608,int(q.get('limit',3072))))
+  queue_raw((k,f,state.get(k,{})) for k,f in list(paths.items()))
  elif op=='init':
+  library.limit=max(1600,min(4608,int(q.get('limit',3072))))
+  library.status(True)
   emit(screens=displayinfo.outputs())
   emit(init=True,customStocks=stocks.catalog(),recent=bool(state.get('last')),dest=str(destination),back=bool(returnpath),films=[p.stem for p in FILM])
   if returnpath:add([returnpath],True)
@@ -1008,6 +1155,7 @@ def handle(q):
   entries=[(k,selection[k]) for k in keys]
   busy.acquire();cancel.clear()
   def report(**data):
+   if data.get('rollDone') and data.get('links'):queue_raw((b,Path(path),state.get(b,{})) for a,b,path in data['links'])
    if data.get('rollDone') and data['removed'] and not q.get('picked'):
     for a,b,path in data['links']:
      paths.pop(a,None);paths[b]=Path(path)
@@ -1078,7 +1226,7 @@ def handle(q):
   k=q['id']
   try:valid=k in paths and ident(paths[k])==k
   except OSError:valid=False
-  emit(verified=q['ticket'],id=k,valid=valid,budget=min(1280,max(96,(memory_free()-3200)//3)))
+  emit(verified=q['ticket'],id=k,valid=valid,budget=display_budget())
  elif op=='preview':active_preview[0]=q;requests.put(q)
  elif op=='cancel':cancel.set();online.interrupt()
  elif op in ('patch','scene','export','reference','rr'):
@@ -1088,7 +1236,10 @@ def handle(q):
   threading.Thread(target=run,args=(q,),daemon=True).start()
 def idle():
  while True:
-  time.sleep(10)
+  time.sleep(5)
+  if cache and memory_free()<2300 and (not library.queue or memory_free()<900 or not library.enabled):
+   with decode_lock:
+    while cache and memory_free()<2850:cache.pop(next(iter(cache)))
   if time.monotonic()-ml.last>180 and (ml.proc or ml.model) and not busy.locked():
    with ml.lock:ml.release()
 roll_picks={}
@@ -1104,6 +1255,17 @@ def read():
   except ValueError:pass
  incoming.put(None)
 if __name__=='__main__':
+ def defer_background():
+  if busy.locked():return '等待输出完成'
+  if not requests.empty():return '优先处理当前帧'
+  # Reuse an already decoded negative even when a fresh LibRaw decode
+  # would compete with another application for the remaining memory.
+  with library.lock:
+   front=next(iter(library.queue.values()),None)
+  required=(900 if front and front[1] in cache else 1400) if library.limit<=3072 else 2400
+  if memory_free()<required:return '等待可用内存'
+  return ''
+ library.launch(build_preview,defer_background)
  for fn in [previewloop,idle,read]:threading.Thread(target=fn,daemon=True).start()
  while (q:=incoming.get()) is not None:
   try:handle(q)

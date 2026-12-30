@@ -60,7 +60,8 @@ def save_page(a,path,cfg,profile,tags):
  # Crop before resampling. A large zoom never allocates a six-times sheet.
  x0=round(x);y0=round(y)
  crop=a[y0:y0+max(1,round(ch)),x0:x0+max(1,round(cw))]
- scaled=continuous_tone(crop,tw,th,bool(window))
+ import printlook
+ scaled=printlook.finish(continuous_tone(crop,tw,th,bool(window)),cfg.get("printFX"))
  image=Image.fromarray(cv2.convertScaleAbs(scaled,alpha=1/257))
  del scaled
  im=Image.new('RGB',(W,H),'white')

@@ -3,7 +3,7 @@ const version=fs.readFileSync('Cargo.toml','utf8').match(/^version\s*=\s*"(\d+\.
 const label=version.replace(/\.0$/,'')
 const resource=fs.readFileSync('icon.rc.in','utf8').replaceAll('@TUPLE@',version.replaceAll('.',',')+',0').replaceAll('@FILE@',version+'.0').replaceAll('@LABEL@',label)
 if(!fs.existsSync('icon.rc')||fs.readFileSync('icon.rc','utf8')!==resource)fs.writeFileSync('icon.rc',resource)
-let a=fs.readFileSync('src/template.html','utf8'),js=['display','working','precision','live','tools','ai','lab','paper','frame','folders','workflow','process','preferences','motion','rolls','album','shelf','stock','style','context','pairs','ribbon','coil','tonepad','menubar','onimage','transport','reel','deck','delivery','encore','actions','windows','splice','workspace','online','language'].map(n=>fs.readFileSync('src/'+n+'.js','utf8')).join('\n')+'\n'+fs.readFileSync('src/mask.js','utf8')+'\n'+fs.readFileSync('src/app.js','utf8')
+let a=fs.readFileSync('src/template.html','utf8'),js=['display','working','precision','finish','live','tools','ai','lab','paper','frame','folders','workflow','process','preferences','motion','rolls','album','shelf','stock','style','context','pairs','ribbon','coil','tonepad','menubar','onimage','transport','reel','deck','delivery','encore','actions','windows','splice','workspace','online','language'].map(n=>fs.readFileSync('src/'+n+'.js','utf8')).join('\n')+'\n'+fs.readFileSync('src/mask.js','utf8')+'\n'+fs.readFileSync('src/app.js','utf8')
 const globalNames=new Set()
 for(const [,name] of js.matchAll(/^(?:async )?function (\w+)\(/gm)){
  if(globalNames.has(name))throw new Error('Duplicate UI function '+name)

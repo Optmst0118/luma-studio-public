@@ -11,7 +11,7 @@ function goRoom(next){
   $('labButton').classList.remove('waiting');labPhoto=null;refreshProof=false;pageSource=reelSource=null;$('paperDialog').close()
  }
  if(next==='output'&&room!=='output')outputOrigin=room
- room=next;queueMasks()
+ room=next;queueMasks();syncFlowDock();$('outputFinish').hidden=true
  if(room==='edit'&&panel===3)prepareCrop()
  warmSurfaces()
  if(next==='edit'&&panelStale)showPanel()
@@ -119,7 +119,7 @@ function stepInOrder(n){
  if(f){stepDirection=n;try{pageSelect(f)}finally{stepDirection=0}if(room==='roll')showFilmFrame('grid')}
 }
 function workflowReady(){
- outputReady();initActions();initPhotoMenu();initCuts();setupPaperSwipe();bindFrame();initFolders();initRolls();initAlbums();initMotion()
+ outputReady();initActions();initPhotoMenu();initCuts();setupPaperSwipe();bindFrame();bindFinish();initFolders();initRolls();initAlbums();initMotion()
  $('grid').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();library(false)}})
  $('workflow').addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter')e.stopPropagation()})
  goRoom('roll')

@@ -10,7 +10,7 @@ function bankView(f,key,a,b,v,metadata=null){
  developedRAM.delete(f.id)
  const n=a.byteLength+(a===b?0:b.byteLength)
  developedRAM.set(f.id,{key,limit,a,b,n,w:v.w,h:v.h,hist:v.hist,peakEV:v.peakEV,metadata})
- if(metadata&&device&&room==="edit"){warmTexture(b,v.w,v.h);trimTextures()}
+ if(metadata&&device&&ramBudget>=512&&room==="edit"){warmTexture(b,v.w,v.h);trimTextures()}
  let used=0
  for(const [k,item] of [...developedRAM].reverse()){
   used+=item.n
@@ -55,13 +55,16 @@ function stepAhead(index){
   if(scanIndex<0){warmAfter=performance.now()+1500;clearTimeout(warmAgain);warmAgain=setTimeout(warmSurfaces,1520)}
   scanIndex=index
  }
+ // Cached frames are already calibrated. Keep the queue short so texture
+ // uploads for speculative photos never starve a foreground frame.
+ if(vaultState?.entries&&ramBudget>=256)return [1,2,-1].map(n=>n*scanDirection)
  if(performance.now()<warmAfter)return [scanDirection]
  return ramBudget<256?[scanDirection]:[1,2,-1,3,4,5].map(i=>i*scanDirection)
 }
 // Share immutable RGB16 negatives between neighbouring views. Recycle the
 // least recently used GPU resources first. Active attachments are pinned.
 const residentTextures=new Map()
-function trimTextures(budget=720*1048576){
+function trimTextures(budget=(ramBudget<512?0:720*1048576)){
  const active=new Set(['orig','out'].map(k=>$(k)._setup&&$(k).getContext('webgpu')._frame))
  let bytes=0
  for(const [data,entry] of [...residentTextures].reverse()){
@@ -72,7 +75,7 @@ function trimTextures(budget=720*1048576){
  }
 }
 function warmTexture(data,width,height){
- if(!device||!$('gpuPreview').checked||ramBudget<512||data.byteLength>110000000)return
+ if(!device||!$('gpuPreview').checked||data.byteLength>110000000)return
  let item=residentTextures.get(data)
  if(item&&item.gpu===device&&item.tex.width===width&&item.tex.height===height){
   residentTextures.delete(data);residentTextures.set(data,item);return item.tex
@@ -88,4 +91,24 @@ function uploadRGB(tex,data,width,height){
   const n=Math.min(rows,height-y)
   device.queue.writeTexture({texture:tex,origin:[0,y,0]},data.subarray(y*width*4,(y+n)*width*4),{bytesPerRow:width*8},[width,n])
  }
+}
+
+let vaultState=null
+function showVault(v){
+ vaultState=v
+ const field=$('vaultCap')
+ if(!field)return
+ if(document.activeElement!==field)field.value=v.cap
+ $('vaultEnable').checked=v.enabled
+ txt('vaultPath',v.path);$('vaultPath').title=v.path
+ const usage=(v.bytes/1073741824).toFixed(2)+' / '+v.cap+' GiB'
+ txt('vaultSize',usage);$('vaultBar').value=Math.min(1,v.bytes/1073741824/v.cap)
+ const status=v.error||(v.enabled?(v.pending?(v.waiting||'显影中')+' · '+v.done+' / '+v.total:'已缓存 '+v.entries+' 帧'+(v.missing?' · '+v.missing+' 未完成':'')):'已暂停')
+ txt('vaultStatus',status)
+ $('vaultStatus').title='本次命中 '+v.hits+' 次 · 新建 '+v.built+' 帧'
+ $('vaultBuild').disabled=!id||!v.enabled
+}
+function vaultPrefs(changes){send({op:'vaultPrefs',...changes})}
+function clearVault(){
+ confirmEdit('清除当前预览库？','仅清除此位置的 Luma 预览。原片、调整和冲印记录都会保留。','清除预览',()=>vaultPrefs({clear:true}))
 }

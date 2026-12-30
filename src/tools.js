@@ -21,7 +21,8 @@ function stageChange(){
  cancelAnimationFrame(stageFrame);stageFrame=0
  if(!id)return
  if(active().d?.palette!==d.palette)scheduleStripLooks(180)
- active().d=d;rememberDraft(active());if(guide)guideBar()
+ if(d.grain||d.vignette||d.fade||d.emulsion||d.glow||d.paperWarm||d.paperEV||d.paperContrast||d.palette?.grain||['film','glow'].includes(d.palette?.texture))d=importFinish(d)
+ active().d=d;rememberDraft(active());if(guide)guideBar();else syncFlowDock()
  const dirty=changed(active())
  $('apply').disabled=$('revert').disabled=!dirty
  txt('pending',dirty?'预览中':'已应用')

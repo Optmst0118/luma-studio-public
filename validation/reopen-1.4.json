@@ -1,0 +1,1251 @@
+{
+  "method": "Two fresh hidden Rust/WebView2 processes after a preparation run. Times from WebView script start or photo selection through 3072px non-draft GPU queue completion. JS display checks are not scan-out latency. 120ms post-frame dwell. P95 nearest rank. Same D drive ILCE-7M4 roll. 24 switches per direction. Burst at nominal 420ms cadence after reverse pass. OS disk cache retained.",
+  "summary": {
+    "1.3": {
+      "runs": {
+        "median": 1169.5,
+        "p95": 2486,
+        "mean": 1180.92,
+        "max": 3577
+      },
+      "back": {
+        "median": 210.0,
+        "p95": 2388,
+        "mean": 869.04,
+        "max": 4232
+      },
+      "start": 4925,
+      "forward_s": 14.171,
+      "burst": 17
+    },
+    "1.4": {
+      "runs": {
+        "median": 120.5,
+        "p95": 160,
+        "mean": 118.62,
+        "max": 352
+      },
+      "back": {
+        "median": 56.5,
+        "p95": 82,
+        "mean": 60.46,
+        "max": 93
+      },
+      "start": 1476.5,
+      "forward_s": 1.423,
+      "burst": 24
+    },
+    "pressure_before_last_tuning": {
+      "runs": {
+        "median": 390.5,
+        "p95": 634,
+        "mean": 423,
+        "max": 682
+      },
+      "back": {
+        "median": 444.0,
+        "p95": 605,
+        "mean": 455.75,
+        "max": 657
+      },
+      "start": 1301,
+      "forward_s": 5.076,
+      "burst": 24
+    }
+  },
+  "prepared": {
+    "back": [],
+    "builtTime": 48611,
+    "disk": 0,
+    "draft": [],
+    "fast": [],
+    "pixels": [],
+    "ram": 0,
+    "runs": [],
+    "status": "prepared",
+    "vault": {
+      "built": 13,
+      "bytes": 1145710592,
+      "cap": 16,
+      "done": 13,
+      "enabled": true,
+      "entries": 13,
+      "error": "",
+      "hits": 0,
+      "missing": 0,
+      "pending": 0,
+      "total": 13
+    }
+  },
+  "before": [
+    {
+      "back": [
+        251,
+        322,
+        323,
+        4232,
+        1645,
+        1908,
+        1534,
+        2210,
+        1502,
+        1993,
+        1708,
+        2388
+      ],
+      "disk": 0,
+      "draft": [
+        [
+          3072,
+          1812
+        ]
+      ],
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "ram": 11,
+      "runs": [
+        117,
+        1156,
+        2106,
+        1206,
+        568,
+        2397,
+        961,
+        286,
+        2486,
+        1183,
+        173,
+        3577
+      ],
+      "start": 5012,
+      "status": "PASS",
+      "viewport": [
+        1420,
+        900
+      ]
+    },
+    {
+      "back": [
+        100,
+        73,
+        61,
+        57,
+        46,
+        51,
+        51,
+        55,
+        48,
+        60,
+        70,
+        169
+      ],
+      "disk": 0,
+      "draft": [
+        [
+          3072,
+          1705
+        ]
+      ],
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "ram": 27,
+      "runs": [
+        99,
+        1070,
+        2043,
+        1245,
+        412,
+        1909,
+        1299,
+        422,
+        1937,
+        1473,
+        77,
+        140
+      ],
+      "start": 4838,
+      "status": "PASS",
+      "viewport": [
+        1420,
+        900
+      ]
+    }
+  ],
+  "after": [
+    {
+      "back": [
+        70,
+        69,
+        67,
+        57,
+        77,
+        66,
+        82,
+        93,
+        62,
+        55,
+        51,
+        50
+      ],
+      "bridge": true,
+      "budget": 1280,
+      "disk": 14,
+      "draft": [],
+      "edit": {
+        "compress": 0,
+        "fill": 0,
+        "hdr": true
+      },
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "pushed": 2,
+      "ram": 36,
+      "runs": [
+        97,
+        128,
+        134,
+        77,
+        136,
+        352,
+        82,
+        135,
+        126,
+        125,
+        74,
+        66
+      ],
+      "start": 1512,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ]
+    },
+    {
+      "back": [
+        53,
+        59,
+        68,
+        49,
+        61,
+        52,
+        52,
+        56,
+        53,
+        49,
+        52,
+        48
+      ],
+      "bridge": true,
+      "budget": 1280,
+      "disk": 14,
+      "draft": [],
+      "edit": {
+        "compress": 0,
+        "fill": 0,
+        "hdr": true
+      },
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "pushed": 2,
+      "ram": 36,
+      "runs": [
+        131,
+        130,
+        98,
+        134,
+        160,
+        115,
+        95,
+        131,
+        97,
+        116,
+        58,
+        50
+      ],
+      "start": 1441,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ]
+    }
+  ],
+  "low_memory_before_tuning": [
+    {
+      "back": [
+        261,
+        474,
+        436,
+        412,
+        487,
+        407,
+        453,
+        432,
+        449,
+        432,
+        451,
+        418
+      ],
+      "bridge": true,
+      "disk": 37,
+      "draft": [],
+      "edit": {
+        "compress": 0,
+        "fill": 0,
+        "hdr": true
+      },
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "ram": 1,
+      "runs": [
+        405,
+        340,
+        351,
+        374,
+        370,
+        378,
+        372,
+        404,
+        416,
+        370,
+        357,
+        354
+      ],
+      "start": 1271,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ]
+    },
+    {
+      "back": [
+        420,
+        657,
+        605,
+        437,
+        458,
+        445,
+        497,
+        441,
+        533,
+        450,
+        440,
+        443
+      ],
+      "bridge": true,
+      "disk": 37,
+      "draft": [],
+      "edit": {
+        "compress": 0,
+        "fill": 0,
+        "hdr": true
+      },
+      "end": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "fast": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "mode": "standard",
+      "pixels": [
+        59672721,
+        66601775,
+        44277477,
+        33517600,
+        51220258,
+        46924897,
+        58600159,
+        51727115,
+        56338875,
+        41272315,
+        45832538,
+        28943078,
+        29261330,
+        28943078,
+        45832538,
+        41272315,
+        56338875,
+        51727115,
+        58600159,
+        46924897,
+        51220258,
+        33517600,
+        44277477,
+        66601775,
+        59672721
+      ],
+      "ram": 1,
+      "runs": [
+        634,
+        551,
+        390,
+        444,
+        391,
+        390,
+        475,
+        436,
+        682,
+        420,
+        386,
+        462
+      ],
+      "start": 1331,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ]
+    }
+  ],
+  "raw_decode_calls_after": [
+    0,
+    0
+  ],
+  "pressure_final": {
+    "back": [
+      141,
+      299,
+      332,
+      323,
+      337,
+      302,
+      332,
+      303,
+      300,
+      321,
+      299,
+      315
+    ],
+    "bridge": true,
+    "budget": 112,
+    "disk": 38,
+    "draft": [],
+    "edit": {
+      "compress": 0,
+      "fill": 0,
+      "hdr": true
+    },
+    "end": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "fast": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "mode": "standard",
+    "pixels": [
+      59672721,
+      66601775,
+      44277477,
+      33517600,
+      51220258,
+      46924897,
+      58600159,
+      51727115,
+      56338875,
+      41272315,
+      45832538,
+      28943078,
+      29261330,
+      28943078,
+      45832538,
+      41272315,
+      56338875,
+      51727115,
+      58600159,
+      46924897,
+      51220258,
+      33517600,
+      44277477,
+      66601775,
+      59672721
+    ],
+    "pushed": 25,
+    "ram": 13,
+    "runs": [
+      238,
+      270,
+      182,
+      234,
+      262,
+      245,
+      226,
+      227,
+      221,
+      220,
+      154,
+      298
+    ],
+    "start": 1087,
+    "status": "PASS",
+    "vault": {
+      "built": 0,
+      "bytes": 1145710592,
+      "cap": 16,
+      "done": 0,
+      "enabled": true,
+      "entries": 13,
+      "error": "",
+      "hits": 37,
+      "missing": 0,
+      "pending": 0,
+      "total": 0,
+      "waiting": ""
+    },
+    "viewport": [
+      1420,
+      900
+    ]
+  },
+  "pressure_summary": {
+    "runs": {
+      "median": 230.5,
+      "p95": 298,
+      "mean": 231.42,
+      "max": 298
+    },
+    "back": {
+      "median": 309.0,
+      "p95": 337,
+      "mean": 300.33,
+      "max": 337
+    },
+    "start": 1087,
+    "forward_s": 2.777,
+    "burst": 12
+  },
+  "gpu_compare": [
+    {
+      "back": [],
+      "coverage": [
+        0.02418
+      ],
+      "disk": 7,
+      "draft": [],
+      "err": [],
+      "fast": [],
+      "grade": {
+        "g": 34,
+        "l": 0,
+        "ms": [
+          4.3,
+          6.4,
+          6.8,
+          5.9,
+          4.6,
+          4.5,
+          4,
+          4.3,
+          5.1,
+          6,
+          5.4,
+          7.2,
+          8.2,
+          6.7,
+          5,
+          7.2,
+          5.7,
+          5.2,
+          6.1,
+          5,
+          4.9,
+          6.8,
+          4,
+          4.4,
+          5,
+          4.8,
+          4.6,
+          4.5,
+          3.9,
+          4
+        ]
+      },
+      "hdr": {
+        "g": 0,
+        "l": 0,
+        "ms": [
+          6.2,
+          6.5,
+          5.5,
+          5.9,
+          5.8,
+          5.2,
+          6.3,
+          4.2,
+          4.9,
+          6.5,
+          6.8,
+          5.5,
+          6,
+          5.2,
+          7.6,
+          6.7,
+          6.2,
+          7,
+          4.9,
+          5.2,
+          5.4,
+          4.5,
+          7.1,
+          6.2,
+          5.9,
+          4.7,
+          5.3,
+          6.1,
+          5.3,
+          6.5
+        ]
+      },
+      "material": "",
+      "mode": "standard",
+      "pixels": [],
+      "ram": 0,
+      "runs": [],
+      "size": [
+        3072,
+        2049
+      ],
+      "skin": {
+        "g": 0,
+        "l": 0,
+        "ms": [
+          4.3,
+          4.4,
+          7.7,
+          5.6,
+          4.5,
+          5.8,
+          6,
+          4.6,
+          4,
+          8.4,
+          4.7,
+          6.2,
+          4.5,
+          5.8,
+          4.2,
+          5.5,
+          5,
+          5.5,
+          7.2,
+          5.3,
+          6.2,
+          6.4,
+          6.3,
+          6.8,
+          6.3,
+          5.6,
+          5,
+          5.3,
+          7.3,
+          6.2
+        ]
+      },
+      "start": 1317,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 6,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ],
+      "median": {
+        "grade": 5.0,
+        "skin": 5.6,
+        "hdr": 5.9
+      }
+    },
+    {
+      "back": [],
+      "coverage": [
+        0.02418
+      ],
+      "disk": 6,
+      "draft": [],
+      "err": [],
+      "fast": [],
+      "grade": {
+        "g": 34,
+        "l": 34,
+        "ms": [
+          4.2,
+          6.2,
+          4.3,
+          4.4,
+          3.9,
+          4.3,
+          4.1,
+          4.8,
+          3.7,
+          4,
+          4.5,
+          4.1,
+          4.1,
+          4.2,
+          5.2,
+          3.8,
+          4,
+          4.6,
+          3.7,
+          4.4,
+          3.8,
+          6.2,
+          4.4,
+          4.6,
+          5.1,
+          4.7,
+          4.2,
+          3.9,
+          4.7,
+          4
+        ]
+      },
+      "hdr": {
+        "g": 0,
+        "l": 0,
+        "ms": [
+          4.6,
+          5.1,
+          3.8,
+          3.8,
+          5.5,
+          4,
+          4.4,
+          4.4,
+          4.2,
+          4.3,
+          3.8,
+          4.1,
+          5,
+          4.7,
+          4.2,
+          5.5,
+          4.5,
+          4.5,
+          5.6,
+          4.9,
+          4.4,
+          4.5,
+          4.2,
+          3.6,
+          5.1,
+          4.1,
+          3.6,
+          3.7,
+          5.1,
+          5
+        ]
+      },
+      "material": "",
+      "mode": "standard",
+      "pixels": [],
+      "ram": 0,
+      "runs": [],
+      "size": [
+        3072,
+        2049
+      ],
+      "skin": {
+        "g": 0,
+        "l": 34,
+        "ms": [
+          6.6,
+          4.5,
+          4.1,
+          5.7,
+          3.8,
+          4,
+          5.3,
+          3.9,
+          4.4,
+          3.8,
+          4.2,
+          4.6,
+          3.9,
+          3.7,
+          5.1,
+          4.9,
+          4,
+          5.5,
+          4.5,
+          4.3,
+          3.8,
+          3.8,
+          4.1,
+          5.3,
+          4.3,
+          3.5,
+          3.8,
+          4,
+          4.4,
+          4.3
+        ]
+      },
+      "start": 1503,
+      "status": "PASS",
+      "vault": {
+        "built": 0,
+        "bytes": 1145710592,
+        "cap": 16,
+        "done": 0,
+        "enabled": true,
+        "entries": 13,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 0,
+        "total": 0
+      },
+      "viewport": [
+        1420,
+        900
+      ],
+      "median": {
+        "grade": 4.25,
+        "skin": 4.25,
+        "hdr": 4.4
+      }
+    }
+  ],
+  "export_test": {
+    "back": [],
+    "digital": [
+      false,
+      false,
+      "one"
+    ],
+    "disk": 5,
+    "draft": [],
+    "fast": [],
+    "final": [
+      1,
+      0
+    ],
+    "fx": {
+      "emulsion": {
+        "seed": 581552629,
+        "soft": true,
+        "strokes": []
+      },
+      "fade": 4,
+      "grain": 20,
+      "paperEV": 0.05,
+      "vignette": 80
+    },
+    "mode": "standard",
+    "origin": false,
+    "paper": [
+      true,
+      1.55
+    ],
+    "pixels": [],
+    "proof": [
+      13,
+      true
+    ],
+    "ram": 0,
+    "runs": [],
+    "start": 1522,
+    "status": "PASS",
+    "trace": [
+      ".jpg",
+      ".jpg"
+    ],
+    "vault": {
+      "built": 0,
+      "bytes": 1145710592,
+      "cap": 16,
+      "done": 13,
+      "enabled": true,
+      "entries": 13,
+      "error": "",
+      "hits": 0,
+      "missing": 0,
+      "pending": 0,
+      "total": 13
+    },
+    "viewport": [
+      1420,
+      900
+    ]
+  },
+  "path_and_queue": [
+    {
+      "back": [],
+      "disk": 0,
+      "draft": [],
+      "fast": [],
+      "pendingExit": true,
+      "pixels": [],
+      "ram": 0,
+      "runs": [],
+      "status": "PASS",
+      "vault": {
+        "built": 1,
+        "bytes": 88131584,
+        "cap": 2,
+        "done": 1,
+        "enabled": true,
+        "entries": 1,
+        "error": "",
+        "hits": 0,
+        "missing": 0,
+        "pending": 1,
+        "total": 2,
+        "waiting": "等待可用内存"
+      }
+    },
+    {
+      "back": [],
+      "config": [
+        "2",
+        true,
+        true
+      ],
+      "disk": 2,
+      "draft": [],
+      "fast": [],
+      "pixels": [],
+      "ram": 0,
+      "resumed": true,
+      "runs": [],
+      "status": "PASS",
+      "vault": {
+        "built": 1,
+        "bytes": 176263168,
+        "cap": 2,
+        "done": 1,
+        "enabled": true,
+        "entries": 2,
+        "error": "",
+        "hits": 1,
+        "missing": 0,
+        "pending": 0,
+        "total": 1,
+        "waiting": ""
+      }
+    }
+  ]
+}
